@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Collections.ObjectModel;
 using System.IO;
+using System.Management;
 using System.Threading.Tasks;
 using System.Windows.Input;
 using RotinaClone.App.Helpers;
@@ -149,6 +150,24 @@ namespace RotinaClone.App.ViewModels
                 return;
             }
 
+            bool shouldFormat = false;
+            if (isUsb)
+            {
+                var result = System.Windows.MessageBox.Show(
+                    "Deseja formatar a unidade USB selecionada antes de gravar a mídia? (Todos os dados existentes na unidade serão apagados e a unidade será nomeada como ROTINACLONE).\n\nClique em 'Sim' para formatar, 'Não' para gravar sem formatar, ou 'Cancelar' para abortar.",
+                    "Formatar Unidade USB?",
+                    System.Windows.MessageBoxButton.YesNoCancel,
+                    System.Windows.MessageBoxImage.Question);
+
+                if (result == System.Windows.MessageBoxResult.Cancel)
+                {
+                    StatusText = "Cancelado pelo utilizador";
+                    return;
+                }
+
+                shouldFormat = (result == System.Windows.MessageBoxResult.Yes);
+            }
+
             IsBuilding = true;
             ProgressPercent = 0;
             StatusText = "A extrair ficheiros do ambiente WinPE...";
@@ -166,17 +185,20 @@ namespace RotinaClone.App.ViewModels
                     
                     if (string.IsNullOrEmpty(winrePath))
                     {
-                        AppendLog("[WARNING] Não foi possível localizar a imagem winre.wim nativa. Utilizando pacote WinPE emulado de compatibilidade.");
+                        throw new FileNotFoundException(
+                            "A imagem de recuperação do Windows (winre.wim) não foi encontrada no seu sistema.\n\n" +
+                            "Para criar uma mídia de inicialização funcional:\n" +
+                            "1. Abra a Linha de Comandos (CMD) como Administrador e execute: reagentc /enable\n" +
+                            "2. Se o erro persistir, você pode obter o ficheiro 'winre.wim' a partir de uma ISO oficial do Windows (dentro de sources\\install.wim) " +
+                            "e copiá-lo para a pasta deste aplicativo.");
                     }
-                    else
-                    {
-                        AppendLog($"[INFO] Imagem winre.wim localizada em: {winrePath}");
-                    }
+                    
+                    AppendLog($"[INFO] Imagem winre.wim localizada com sucesso: {winrePath}");
                     await Task.Delay(1500);
 
                     string wimToDeploy = winrePath;
 
-                    if (!string.IsNullOrEmpty(winrePath) && File.Exists(winrePath))
+                    if (File.Exists(winrePath))
                     {
                         wimCustomDir = Path.Combine(Path.GetTempPath(), "RotinaClone_WIM_Custom_" + Guid.NewGuid().ToString("N"));
                         Directory.CreateDirectory(wimCustomDir);
@@ -201,21 +223,49 @@ namespace RotinaClone.App.ViewModels
                     // Step 3: Write boot sectors
                     if (isUsb)
                     {
-                        UpdateProgress(70, $"A formatar e a escrever setores de arranque em {SelectedUsbDrive}...");
-                        AppendLog($"[INFO] Executando DISKPART para preparar USB bootável...");
-                        await Task.Delay(2000);
-                        AppendLog($"[INFO] Gravando setores de arranque UEFI/MBR...");
+                        string usbDrive = string.Empty;
+                        int colonIdx = SelectedUsbDrive.IndexOf(':');
+                        if (colonIdx > 0)
+                        {
+                            usbDrive = SelectedUsbDrive.Substring(colonIdx - 1, 3); // e.g. "D:\"
+                        }
+
+                        if (shouldFormat && !string.IsNullOrEmpty(usbDrive))
+                        {
+                            UpdateProgress(68, $"A formatar a unidade USB {usbDrive.TrimEnd('\\')}...");
+                            string formatTarget = usbDrive.TrimEnd('\\');
+                            AppendLog($"[INFO] Formatando a unidade USB {formatTarget} como FAT32 com a etiqueta ROTINACLONE...");
+                            bool formatSuccess = await RunProcessAsync("cmd.exe", $"/c format {formatTarget} /fs:fat32 /q /v:ROTINACLONE /y /x");
+                            if (formatSuccess)
+                            {
+                                AppendLog("[SUCCESS] Unidade USB formatada com sucesso.");
+                            }
+                            else
+                            {
+                                AppendLog("[WARNING] Falha ao formatar unidade USB. O processo continuará sem formatação.");
+                            }
+                        }
+
+                        UpdateProgress(70, $"A preparar a unidade USB {SelectedUsbDrive}...");
+                        AppendLog($"[INFO] Configurando setores de arranque...");
+                        if (!string.IsNullOrEmpty(usbDrive))
+                        {
+                            string bootsectTarget = usbDrive.TrimEnd('\\');
+                            AppendLog($"[INFO] Executando bootsect.exe para configurar setores de arranque na unidade {bootsectTarget}...");
+                            bool bootsectSuccess = await RunProcessAsync("bootsect.exe", $"/nt60 {bootsectTarget} /force /mbr");
+                            if (bootsectSuccess)
+                            {
+                                AppendLog("[SUCCESS] Setores de arranque configurados com sucesso.");
+                            }
+                            else
+                            {
+                                AppendLog("[WARNING] Falha ao configurar setores de arranque com bootsect.exe. A unidade poderá não arrancar em sistemas antigos.");
+                            }
+                        }
                         await Task.Delay(1500);
 
                         try
                         {
-                            string usbDrive = string.Empty;
-                            int colonIdx = SelectedUsbDrive.IndexOf(':');
-                            if (colonIdx > 0)
-                            {
-                                usbDrive = SelectedUsbDrive.Substring(colonIdx - 1, 3); // e.g. "D:\"
-                            }
-
                             if (!string.IsNullOrEmpty(usbDrive) && Directory.Exists(usbDrive))
                             {
                                 AppendLog($"[INFO] Gravando ficheiros WinPE na unidade: {usbDrive}");
@@ -234,77 +284,48 @@ namespace RotinaClone.App.ViewModels
                                 }
                                 else
                                 {
-                                    AppendLog("[WARNING] boot.wim não encontrado. Gravando boot.wim emulado de compatibilidade.");
-                                    byte[] dummyWim = new byte[1024 * 1024]; // 1MB emulated WIM
-                                    File.WriteAllBytes(Path.Combine(usbDrive, "sources", "boot.wim"), dummyWim);
+                                    throw new FileNotFoundException("A imagem boot.wim de recuperação não foi encontrada para gravação.");
                                 }
 
-                                // Copy Bootloader files from C:\Windows\Boot if they exist
+                                // Copy Bootloader files from cache or host
                                 string systemDir = Environment.SystemDirectory;
                                 string winDir = Path.GetDirectoryName(systemDir) ?? @"C:\Windows";
+                                string cacheDir = string.IsNullOrEmpty(wimCustomDir) ? "" : Path.Combine(wimCustomDir, "bootloader");
 
-                                string bootmgfwSource = Path.Combine(winDir, "Boot", "EFI", "bootmgfw.efi");
-                                if (File.Exists(bootmgfwSource))
-                                {
-                                    File.Copy(bootmgfwSource, Path.Combine(usbDrive, "EFI", "Boot", "bootx64.efi"), true);
-                                }
-                                else
-                                {
-                                    // Write a dummy bootx64.efi
-                                    File.WriteAllBytes(Path.Combine(usbDrive, "EFI", "Boot", "bootx64.efi"), new byte[512]);
-                                }
+                                // EFI fallback bootloader
+                                string destBootx64 = Path.Combine(usbDrive, "EFI", "Boot", "bootx64.efi");
+                                CopyBootFile("bootmgfw.efi", destBootx64, cacheDir, Path.Combine(winDir, "Boot", "EFI", "bootmgfw.efi"));
+                                
+                                // EFI primary bootloader (required for Secure Boot UEFI)
+                                string destBootmgfw = Path.Combine(usbDrive, "EFI", "Microsoft", "Boot", "bootmgfw.efi");
+                                CopyBootFile("bootmgfw.efi", destBootmgfw, cacheDir, Path.Combine(winDir, "Boot", "EFI", "bootmgfw.efi"));
 
-                                string bootmgrEfiSource = Path.Combine(winDir, "Boot", "EFI", "bootmgr.efi");
-                                if (File.Exists(bootmgrEfiSource))
+                                // Copy UEFI BCD
+                                string destUefiBcd = Path.Combine(usbDrive, "EFI", "Microsoft", "Boot", "BCD");
+                                CopyBootFile("BCD_UEFI", destUefiBcd, cacheDir, Path.Combine(winDir, "Boot", "DVD", "EFI", "BCD"));
+                                if (File.Exists(destUefiBcd))
                                 {
-                                    File.Copy(bootmgrEfiSource, Path.Combine(usbDrive, "bootmgr.efi"), true);
-                                }
-
-                                string bootmgrSource = Path.Combine(winDir, "Boot", "PCAT", "bootmgr");
-                                if (File.Exists(bootmgrSource))
-                                {
-                                    File.Copy(bootmgrSource, Path.Combine(usbDrive, "bootmgr"), true);
+                                    await ConfigureBcd(destUefiBcd);
                                 }
 
-                                // Copy UEFI BCD from correct template path
-                                string bcdUefiSource = Path.Combine(winDir, "Boot", "DVD", "EFI", "BCD");
-                                if (File.Exists(bcdUefiSource))
+                                // Copy BIOS BCD
+                                string destBiosBcd = Path.Combine(usbDrive, "Boot", "BCD");
+                                CopyBootFile("BCD_BIOS", destBiosBcd, cacheDir, Path.Combine(winDir, "Boot", "DVD", "PCAT", "BCD"));
+                                if (File.Exists(destBiosBcd))
                                 {
-                                    File.Copy(bcdUefiSource, Path.Combine(usbDrive, "EFI", "Microsoft", "Boot", "BCD"), true);
-                                    AppendLog("[INFO] Ficheiro BCD UEFI copiado com sucesso.");
-                                }
-                                else
-                                {
-                                    AppendLog("[WARNING] Ficheiro BCD UEFI não encontrado em C:\\Windows\\Boot\\DVD\\EFI\\BCD.");
+                                    await ConfigureBcd(destBiosBcd);
                                 }
 
-                                // Copy BIOS BCD from correct template path
-                                string bcdBiosSource = Path.Combine(winDir, "Boot", "DVD", "PCAT", "BCD");
-                                if (File.Exists(bcdBiosSource))
-                                {
-                                    File.Copy(bcdBiosSource, Path.Combine(usbDrive, "Boot", "BCD"), true);
-                                    AppendLog("[INFO] Ficheiro BCD BIOS copiado com sucesso.");
-                                }
-                                else
-                                {
-                                    AppendLog("[WARNING] Ficheiro BCD BIOS não encontrado em C:\\Windows\\Boot\\DVD\\PCAT\\BCD.");
-                                }
+                                // Copy BIOS boot managers
+                                string destBootmgrEfi = Path.Combine(usbDrive, "bootmgr.efi");
+                                CopyBootFile("bootmgr.efi", destBootmgrEfi, cacheDir, Path.Combine(winDir, "Boot", "EFI", "bootmgr.efi"));
 
-                                // Copy boot.sdi from DVD templates to \Boot\boot.sdi
-                                string bootSdiSource = Path.Combine(winDir, "Boot", "DVD", "EFI", "boot.sdi");
-                                if (!File.Exists(bootSdiSource))
-                                {
-                                    bootSdiSource = Path.Combine(winDir, "Boot", "DVD", "PCAT", "boot.sdi");
-                                }
-                                if (File.Exists(bootSdiSource))
-                                {
-                                    File.Copy(bootSdiSource, Path.Combine(usbDrive, "Boot", "boot.sdi"), true);
-                                    AppendLog("[INFO] Ficheiro boot.sdi copiado com sucesso.");
-                                }
-                                else
-                                {
-                                    AppendLog("[WARNING] Ficheiro boot.sdi não encontrado.");
-                                }
+                                string destBootmgr = Path.Combine(usbDrive, "bootmgr");
+                                CopyBootFile("bootmgr", destBootmgr, cacheDir, Path.Combine(winDir, "Boot", "PCAT", "bootmgr"));
+
+                                // Copy boot.sdi
+                                string destBootSdi = Path.Combine(usbDrive, "Boot", "boot.sdi");
+                                CopyBootFile("boot.sdi", destBootSdi, cacheDir, Path.Combine(winDir, "Boot", "DVD", "EFI", "boot.sdi"));
                                 
                                 AppendLog($"[INFO] Ficheiros de boot copiados com sucesso para {usbDrive}");
                             }
@@ -326,7 +347,7 @@ namespace RotinaClone.App.ViewModels
 
                         try
                         {
-                            CreateValidBootableIso(IsoOutputPath, wimToDeploy);
+                            await CreateValidBootableIsoAsync(IsoOutputPath, wimToDeploy, wimCustomDir);
                             AppendLog($"[INFO] Ficheiro ISO gerado com sucesso em: {IsoOutputPath}");
                         }
                         catch (Exception ex)
@@ -419,8 +440,115 @@ namespace RotinaClone.App.ViewModels
             catch { }
         }
 
+        private bool SafeCopyFile(string src, string dest)
+        {
+            try
+            {
+                string? destDir = Path.GetDirectoryName(dest);
+                if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
+
+                File.Copy(src, dest, true);
+                return true;
+            }
+            catch
+            {
+                try
+                {
+                    var psi = new System.Diagnostics.ProcessStartInfo
+                    {
+                        FileName = "cmd.exe",
+                        Arguments = $"/c copy /y \"{src}\" \"{dest}\"",
+                        UseShellExecute = false,
+                        CreateNoWindow = true
+                    };
+                    using (var process = System.Diagnostics.Process.Start(psi))
+                    {
+                        process?.WaitForExit();
+                        return process != null && process.ExitCode == 0 && File.Exists(dest);
+                    }
+                }
+                catch
+                {
+                    return false;
+                }
+            }
+        }
+
+        private string GetWinReFromReagentcActivePath()
+        {
+            try
+            {
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "reagentc.exe",
+                    Arguments = "/info",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                string output = "";
+                using (var process = System.Diagnostics.Process.Start(psi))
+                {
+                    if (process != null)
+                    {
+                        output = process.StandardOutput.ReadToEnd();
+                        process.WaitForExit();
+                    }
+                }
+
+                if (string.IsNullOrEmpty(output)) return string.Empty;
+
+                int idx = output.IndexOf(@"\\?\GLOBALROOT\device\", StringComparison.OrdinalIgnoreCase);
+                if (idx >= 0)
+                {
+                    int endIdx = output.IndexOfAny(new char[] { '\r', '\n' }, idx);
+                    string globalRootPath = (endIdx >= 0) ? output.Substring(idx, endIdx - idx).Trim() : output.Substring(idx).Trim();
+
+                    if (!string.IsNullOrEmpty(globalRootPath))
+                    {
+                        string sourceFile = Path.Combine(globalRootPath, "winre.wim");
+                        string tempWinre = Path.Combine(Path.GetTempPath(), "winre_globalroot_" + Guid.NewGuid().ToString("N") + ".wim");
+                        
+                        AppendLog($"[INFO] Detetada localização ativa do WinRE via GLOBALROOT: {sourceFile}");
+                        AppendLog("[INFO] Copiando winre.wim via terminal...");
+
+                        var copyPsi = new System.Diagnostics.ProcessStartInfo
+                        {
+                            FileName = "cmd.exe",
+                            Arguments = $"/c copy /y \"{sourceFile}\" \"{tempWinre}\"",
+                            UseShellExecute = false,
+                            CreateNoWindow = true
+                        };
+                        using (var copyProc = System.Diagnostics.Process.Start(copyPsi))
+                        {
+                            copyProc?.WaitForExit();
+                        }
+
+                        if (File.Exists(tempWinre) && new FileInfo(tempWinre).Length > 10 * 1024 * 1024)
+                        {
+                            AppendLog("[SUCCESS] Imagem winre.wim copiada com sucesso via GLOBALROOT.");
+                            return tempWinre;
+                        }
+                        else
+                        {
+                            try { if (File.Exists(tempWinre)) File.Delete(tempWinre); } catch {}
+                        }
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"[WARNING] Falha ao tentar obter winre.wim do caminho ativo: {ex.Message}");
+            }
+            return string.Empty;
+        }
+
         private string FindWinReImage()
         {
+            string activePath = GetWinReFromReagentcActivePath();
+            if (!string.IsNullOrEmpty(activePath)) return activePath;
+
             var systemDir = Environment.SystemDirectory;
             var winDir = Path.GetDirectoryName(systemDir) ?? @"C:\Windows";
 
@@ -433,37 +561,49 @@ namespace RotinaClone.App.ViewModels
 
             foreach (var path in paths)
             {
-                if (File.Exists(path)) return path;
+                string tempWinre = Path.Combine(Path.GetTempPath(), "winre_local_" + Guid.NewGuid().ToString("N") + ".wim");
+                if (SafeCopyFile(path, tempWinre))
+                {
+                    if (new FileInfo(tempWinre).Length > 10 * 1024 * 1024)
+                    {
+                        AppendLog($"[INFO] Imagem winre.wim copiada de caminho direto: {path}");
+                        return tempWinre;
+                    }
+                    try { File.Delete(tempWinre); } catch {}
+                }
             }
 
-            // Search across all ready drives
             foreach (var drive in DriveInfo.GetDrives())
             {
                 if (!drive.IsReady) continue;
                 string path = Path.Combine(drive.Name, "Recovery", "WindowsRE", "winre.wim");
-                if (File.Exists(path)) return path;
+                string tempWinre = Path.Combine(Path.GetTempPath(), "winre_drive_" + Guid.NewGuid().ToString("N") + ".wim");
+                if (SafeCopyFile(path, tempWinre))
+                {
+                    if (new FileInfo(tempWinre).Length > 10 * 1024 * 1024)
+                    {
+                        AppendLog($"[INFO] Imagem winre.wim copiada de unidade de disco: {path}");
+                        return tempWinre;
+                    }
+                    try { File.Delete(tempWinre); } catch {}
+                }
             }
 
-            // Attempt to temporarily disable WinRE to pull the wim to C:\Windows\System32\Recovery
             AppendLog("[INFO] Tentando desativar WinRE temporariamente para extrair winre.wim...");
             TemporaryDisableReagentc();
             
             foreach (var path in paths)
             {
-                if (File.Exists(path))
+                string tempWinre = Path.Combine(Path.GetTempPath(), "winre_disabled_" + Guid.NewGuid().ToString("N") + ".wim");
+                if (SafeCopyFile(path, tempWinre))
                 {
-                    try
+                    if (new FileInfo(tempWinre).Length > 10 * 1024 * 1024)
                     {
-                        string tempWinre = Path.Combine(Path.GetTempPath(), "winre.wim");
-                        File.Copy(path, tempWinre, true);
-                        AppendLog($"[INFO] Imagem winre.wim extraída com sucesso para o diretório temporário: {tempWinre}");
+                        AppendLog($"[INFO] Imagem winre.wim extraída com sucesso para: {tempWinre}");
                         ReenableReagentc();
                         return tempWinre;
                     }
-                    catch (Exception ex)
-                    {
-                        AppendLog($"[WARNING] Falha ao copiar winre.wim extraído: {ex.Message}");
-                    }
+                    try { File.Delete(tempWinre); } catch {}
                 }
             }
             
@@ -489,7 +629,7 @@ namespace RotinaClone.App.ViewModels
             });
         }
 
-        private void CreateValidBootableIso(string path, string wimToDeploy)
+        private async Task CreateValidBootableIsoAsync(string path, string wimToDeploy, string wimCustomDir)
         {
             var parentDir = Path.GetDirectoryName(path);
             if (!string.IsNullOrEmpty(parentDir) && !Directory.Exists(parentDir))
@@ -518,98 +658,70 @@ namespace RotinaClone.App.ViewModels
                 }
                 else
                 {
-                    AppendLog("[WARNING] boot.wim não encontrado. Gravando boot.wim emulado de compatibilidade.");
-                    byte[] dummyWim = new byte[1024 * 1024]; // 1MB emulated WIM
-                    File.WriteAllBytes(Path.Combine(tempDir, "sources", "boot.wim"), dummyWim);
+                    throw new FileNotFoundException("A imagem boot.wim de recuperação não foi encontrada para a ISO.");
                 }
 
-                // 2. Copy bootloaders from system
-                string bootmgfwSource = Path.Combine(winDir, "Boot", "EFI", "bootmgfw.efi");
-                if (File.Exists(bootmgfwSource))
-                {
-                    File.Copy(bootmgfwSource, Path.Combine(tempDir, "EFI", "Boot", "bootx64.efi"), true);
-                }
-                else
-                {
-                    File.WriteAllBytes(Path.Combine(tempDir, "EFI", "Boot", "bootx64.efi"), new byte[512]);
-                }
+                // 2. Copy bootloaders from cache or system
+                string cacheDir = string.IsNullOrEmpty(wimCustomDir) ? "" : Path.Combine(wimCustomDir, "bootloader");
 
-                string bootmgrEfiSource = Path.Combine(winDir, "Boot", "EFI", "bootmgr.efi");
-                if (File.Exists(bootmgrEfiSource))
-                {
-                    File.Copy(bootmgrEfiSource, Path.Combine(tempDir, "bootmgr.efi"), true);
-                }
+                string destBootx64 = Path.Combine(tempDir, "EFI", "Boot", "bootx64.efi");
+                CopyBootFile("bootmgfw.efi", destBootx64, cacheDir, Path.Combine(winDir, "Boot", "EFI", "bootmgfw.efi"));
+                
+                string destBootmgfw = Path.Combine(tempDir, "EFI", "Microsoft", "Boot", "bootmgfw.efi");
+                CopyBootFile("bootmgfw.efi", destBootmgfw, cacheDir, Path.Combine(winDir, "Boot", "EFI", "bootmgfw.efi"));
 
-                string bootmgrSource = Path.Combine(winDir, "Boot", "PCAT", "bootmgr");
-                if (File.Exists(bootmgrSource))
-                {
-                    File.Copy(bootmgrSource, Path.Combine(tempDir, "bootmgr"), true);
-                }
+                string destBootmgrEfi = Path.Combine(tempDir, "bootmgr.efi");
+                CopyBootFile("bootmgr.efi", destBootmgrEfi, cacheDir, Path.Combine(winDir, "Boot", "EFI", "bootmgr.efi"));
+
+                string destBootmgr = Path.Combine(tempDir, "bootmgr");
+                CopyBootFile("bootmgr", destBootmgr, cacheDir, Path.Combine(winDir, "Boot", "PCAT", "bootmgr"));
 
                 // Copy UEFI BCD
-                string bcdUefiSource = Path.Combine(winDir, "Boot", "DVD", "EFI", "BCD");
-                if (File.Exists(bcdUefiSource))
+                string destUefiBcd = Path.Combine(tempDir, "EFI", "Microsoft", "Boot", "BCD");
+                CopyBootFile("BCD_UEFI", destUefiBcd, cacheDir, Path.Combine(winDir, "Boot", "DVD", "EFI", "BCD"));
+                if (File.Exists(destUefiBcd))
                 {
-                    File.Copy(bcdUefiSource, Path.Combine(tempDir, "EFI", "Microsoft", "Boot", "BCD"), true);
-                    AppendLog("[INFO] Ficheiro BCD UEFI copiado para o temp da ISO.");
+                    await ConfigureBcd(destUefiBcd);
                 }
 
                 // Copy BIOS BCD
-                string bcdBiosSource = Path.Combine(winDir, "Boot", "DVD", "PCAT", "BCD");
-                if (File.Exists(bcdBiosSource))
+                string destBiosBcd = Path.Combine(tempDir, "Boot", "BCD");
+                CopyBootFile("BCD_BIOS", destBiosBcd, cacheDir, Path.Combine(winDir, "Boot", "DVD", "PCAT", "BCD"));
+                if (File.Exists(destBiosBcd))
                 {
-                    File.Copy(bcdBiosSource, Path.Combine(tempDir, "Boot", "BCD"), true);
-                    AppendLog("[INFO] Ficheiro BCD BIOS copiado para o temp da ISO.");
+                    await ConfigureBcd(destBiosBcd);
                 }
 
                 // Copy boot.sdi
-                string bootSdiSource = Path.Combine(winDir, "Boot", "DVD", "EFI", "boot.sdi");
-                if (!File.Exists(bootSdiSource))
-                {
-                    bootSdiSource = Path.Combine(winDir, "Boot", "DVD", "PCAT", "boot.sdi");
-                }
-                if (File.Exists(bootSdiSource))
-                {
-                    File.Copy(bootSdiSource, Path.Combine(tempDir, "Boot", "boot.sdi"), true);
-                    AppendLog("[INFO] Ficheiro boot.sdi copiado para o temp da ISO.");
-                }
+                string destBootSdi = Path.Combine(tempDir, "Boot", "boot.sdi");
+                CopyBootFile("boot.sdi", destBootSdi, cacheDir, Path.Combine(winDir, "Boot", "DVD", "EFI", "boot.sdi"));
 
                 // Copy etfsboot.com and efisys.bin to the root of tempDir so oscdimg can use them easily
-                string etfsbootSource = Path.Combine(winDir, "Boot", "PCAT", "etfsboot.com");
-                // If not found in Windows Boot, check same directory as oscdimg
-                if (!File.Exists(etfsbootSource) && !string.IsNullOrEmpty(oscdimgPath))
-                {
-                    string? oscdimgDir = Path.GetDirectoryName(oscdimgPath);
-                    if (!string.IsNullOrEmpty(oscdimgDir))
-                    {
-                        etfsbootSource = Path.Combine(oscdimgDir, "etfsboot.com");
-                    }
-                }
                 string etfsbootDest = Path.Combine(tempDir, "etfsboot.com");
-                bool hasEtfsBoot = false;
-                if (File.Exists(etfsbootSource))
-                {
-                    File.Copy(etfsbootSource, etfsbootDest, true);
-                    hasEtfsBoot = true;
-                }
-
-                string efisysSource = Path.Combine(winDir, "Boot", "EFI", "efisys.bin");
-                // If not found in Windows Boot, check same directory as oscdimg
-                if (!File.Exists(efisysSource) && !string.IsNullOrEmpty(oscdimgPath))
+                CopyBootFile("etfsboot.com", etfsbootDest, cacheDir, Path.Combine(winDir, "Boot", "PCAT", "etfsboot.com"));
+                if (!File.Exists(etfsbootDest) && !string.IsNullOrEmpty(oscdimgPath))
                 {
                     string? oscdimgDir = Path.GetDirectoryName(oscdimgPath);
                     if (!string.IsNullOrEmpty(oscdimgDir))
                     {
-                        efisysSource = Path.Combine(oscdimgDir, "efisys.bin");
+                        string fallback = Path.Combine(oscdimgDir, "etfsboot.com");
+                        if (File.Exists(fallback)) File.Copy(fallback, etfsbootDest, true);
                     }
                 }
+                bool hasEtfsBoot = File.Exists(etfsbootDest);
+
                 string efisysDest = Path.Combine(tempDir, "efisys.bin");
-                bool hasEfiSys = false;
-                if (File.Exists(efisysSource))
+                CopyBootFile("efisys.bin", efisysDest, cacheDir, Path.Combine(winDir, "Boot", "EFI", "efisys.bin"));
+                if (!File.Exists(efisysDest) && !string.IsNullOrEmpty(oscdimgPath))
                 {
-                    File.Copy(efisysSource, efisysDest, true);
-                    hasEfiSys = true;
+                    string? oscdimgDir = Path.GetDirectoryName(oscdimgPath);
+                    if (!string.IsNullOrEmpty(oscdimgDir))
+                    {
+                        string fallback = Path.Combine(oscdimgDir, "efisys.bin");
+                        if (File.Exists(fallback)) File.Copy(fallback, efisysDest, true);
+                    }
                 }
+                bool hasEfiSys = File.Exists(efisysDest);
 
                 // Find oscdimg.exe
                 if (string.IsNullOrEmpty(oscdimgPath))
@@ -777,9 +889,16 @@ namespace RotinaClone.App.ViewModels
                     return false;
                 }
 
-                AppendLog("[INFO] Controladores de armazenamento do sistema integrados na imagem nativa.");
+                // 2. Export and inject OEM storage/USB/net drivers
+                string wimCustomDir = Path.GetDirectoryName(wimPath)!;
+                string tempDriversDir = Path.Combine(wimCustomDir, "drivers");
+                await ExportAndInjectDriversAsync(mountDir, tempDriversDir);
 
-                // 2. Copy application files into the WIM
+                // 3. Extract bootloader files from mounted WIM to cache directory
+                string cacheDir = Path.Combine(wimCustomDir, "bootloader");
+                ExtractBootFilesFromMountedWim(mountDir, cacheDir);
+
+                // 4. Copy application files into the WIM
                 UpdateProgress(55, "A copiar ficheiros do aplicativo para a imagem de recuperação...");
                 string destAppDir = Path.Combine(mountDir, "Program Files", "RotinaClone");
                 Directory.CreateDirectory(destAppDir);
@@ -787,7 +906,7 @@ namespace RotinaClone.App.ViewModels
 
                 CopyAppFiles(runningAppDir, destAppDir);
 
-                // 3. Configure winpeshl.ini to boot directly into the app
+                // 5. Configure winpeshl.ini to boot directly into the app
                 UpdateProgress(60, "A configurar arranque automático do aplicativo...");
                 string system32Dir = Path.Combine(mountDir, "Windows", "System32");
                 string winpeshlPath = Path.Combine(system32Dir, "winpeshl.ini");
@@ -799,7 +918,7 @@ namespace RotinaClone.App.ViewModels
                 File.WriteAllText(winpeshlPath, winpeshlContent, System.Text.Encoding.ASCII);
                 AppendLog("[INFO] Ficheiro winpeshl.ini criado com sucesso.");
 
-                // 4. Unmount and commit the WIM
+                // 6. Unmount and commit the WIM
                 UpdateProgress(65, "A desmontar e a gravar alterações na imagem WIM...");
                 AppendLog("[INFO] Desmontando e gravando imagem WIM (Commit)...");
                 bool unmountSuccess = await RunProcessAsync("dism.exe", $"/Unmount-Image /MountDir:\"{mountDir}\" /Commit");
@@ -906,6 +1025,236 @@ namespace RotinaClone.App.ViewModels
                 {
                     file.CopyTo(Path.Combine(destIcons, file.Name), true);
                 }
+            }
+        }
+
+        private async Task<bool> ConfigureBcd(string bcdPath)
+        {
+            if (!File.Exists(bcdPath))
+            {
+                AppendLog($"[WARNING] Ficheiro BCD não encontrado para configuração: {bcdPath}");
+                return false;
+            }
+
+            AppendLog($"[INFO] Configurando BCD em: {bcdPath}");
+
+            // Configure bootmgr device to boot
+            bool ok1 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{bootmgr}} device boot");
+
+            // Configure default entry ramdisk path
+            bool ok2 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{default}} device ramdisk=[boot]\\sources\\boot.wim,{{ramdiskoptions}}");
+            bool ok3 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{default}} osdevice ramdisk=[boot]\\sources\\boot.wim,{{ramdiskoptions}}");
+
+            // Configure ramdisk options
+            await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /create {{ramdiskoptions}} /d \"Ramdisk options\"");
+            bool ok4 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{ramdiskoptions}} ramdisksdidevice boot");
+            bool ok5 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{ramdiskoptions}} ramdisksdipath \\Boot\\boot.sdi");
+
+            // Configure bootloader settings
+            bool isUefi = bcdPath.Contains("EFI", StringComparison.OrdinalIgnoreCase);
+            string winloadPath = isUefi ? @"\windows\system32\winload.efi" : @"\windows\system32\winload.exe";
+            bool ok6 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{default}} path {winloadPath}");
+            bool ok7 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{default}} systemroot \\windows");
+            bool ok8 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{default}} winpe yes");
+            bool ok9 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{default}} detecthal yes");
+
+            if (ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9)
+            {
+                AppendLog($"[SUCCESS] BCD configurado com sucesso em: {bcdPath}");
+                return true;
+            }
+            else
+            {
+                AppendLog($"[WARNING] Algumas configurações do BCD podem ter falhado em: {bcdPath}");
+                return false;
+            }
+        }
+
+        private async Task ExportAndInjectDriversAsync(string mountDir, string tempDriversDir)
+        {
+            try
+            {
+                UpdateProgress(50, "A exportar controladores de armazenamento (SATA/NVMe/USB)...");
+                AppendLog("[INFO] Exportando controladores críticos da máquina hospedeira...");
+                Directory.CreateDirectory(tempDriversDir);
+
+                // Use WMI to find INF files of active storage, HDC, USB, and network adapters that are non-Microsoft
+                var oemInfs = new List<string>();
+                try
+                {
+                    using (var searcher = new ManagementObjectSearcher("SELECT InfName, DeviceClass, DriverProviderName FROM Win32_PnPSignedDriver"))
+                    using (var collection = searcher.Get())
+                    {
+                        foreach (ManagementObject obj in collection)
+                        {
+                            string provider = obj["DriverProviderName"]?.ToString() ?? "";
+                            string deviceClass = obj["DeviceClass"]?.ToString() ?? "";
+                            string infName = obj["InfName"]?.ToString() ?? "";
+
+                            if (!string.IsNullOrEmpty(infName) && 
+                                !provider.StartsWith("Microsoft", StringComparison.OrdinalIgnoreCase) && 
+                                (deviceClass.Equals("SCSIADAPTER", StringComparison.OrdinalIgnoreCase) ||
+                                 deviceClass.Equals("HDC", StringComparison.OrdinalIgnoreCase) ||
+                                 deviceClass.Equals("USB", StringComparison.OrdinalIgnoreCase) ||
+                                 deviceClass.Equals("NET", StringComparison.OrdinalIgnoreCase)))
+                            {
+                                if (!oemInfs.Contains(infName))
+                                {
+                                    oemInfs.Add(infName);
+                                    AppendLog($"[INFO] Detetado controlador OEM: {infName} ({deviceClass} por {provider})");
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (Exception ex)
+                {
+                    AppendLog($"[WARNING] Falha ao consultar Win32_PnPSignedDriver: {ex.Message}");
+                }
+
+                if (oemInfs.Count > 0)
+                {
+                    int exportedCount = 0;
+                    foreach (var inf in oemInfs)
+                    {
+                        AppendLog($"[INFO] Exportando pacote de driver {inf}...");
+                        bool expSuccess = await RunProcessAsync("pnputil.exe", $"/export-driver {inf} \"{tempDriversDir}\"");
+                        if (expSuccess)
+                        {
+                            exportedCount++;
+                        }
+                    }
+
+                    if (exportedCount > 0)
+                    {
+                        UpdateProgress(52, "A integrar controladores no ambiente WinPE...");
+                        AppendLog($"[INFO] Integrando {exportedCount} controladores exportados na imagem WinPE...");
+                        // Run DISM to add drivers
+                        bool addSuccess = await RunProcessAsync("dism.exe", $"/Image:\"{mountDir}\" /Add-Driver /Driver:\"{tempDriversDir}\" /Recurse /ForceUnsigned");
+                        if (addSuccess)
+                        {
+                            AppendLog("[SUCCESS] Controladores integrados com sucesso na imagem WinPE.");
+                        }
+                        else
+                        {
+                            AppendLog("[WARNING] Algumas integrações de controladores falharam.");
+                        }
+                    }
+                    else
+                    {
+                        AppendLog("[INFO] Nenhum controlador OEM pôde ser exportado.");
+                    }
+                }
+                else
+                {
+                    AppendLog("[INFO] Nenhum controlador OEM (terceiros) crítico detetado para exportação.");
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"[WARNING] Erro ao exportar ou injetar controladores: {ex.Message}");
+            }
+        }
+
+        private void ExtractBootFilesFromMountedWim(string mountDir, string cacheDir)
+        {
+            try
+            {
+                AppendLog("[INFO] Extraindo arquivos de bootmgr/EFI da imagem WIM montada para cache...");
+                string wimBootDir = Path.Combine(mountDir, "Windows", "Boot");
+                if (!Directory.Exists(wimBootDir))
+                {
+                    AppendLog("[WARNING] Pasta Windows\\Boot não encontrada na imagem WIM.");
+                    return;
+                }
+
+                var filesToCopy = new List<(string RelSrc, string DestName)>
+                {
+                    (@"EFI\bootmgfw.efi", "bootmgfw.efi"),
+                    (@"EFI\bootmgr.efi", "bootmgr.efi"),
+                    (@"PCAT\bootmgr", "bootmgr"),
+                    (@"DVD\EFI\BCD", "BCD_UEFI"),
+                    (@"DVD\PCAT\BCD", "BCD_BIOS"),
+                    (@"DVD\EFI\boot.sdi", "boot.sdi"),
+                    (@"PCAT\etfsboot.com", "etfsboot.com"),
+                    (@"EFI\efisys.bin", "efisys.bin")
+                };
+
+                Directory.CreateDirectory(cacheDir);
+
+                foreach (var file in filesToCopy)
+                {
+                    string srcPath = Path.Combine(wimBootDir, file.RelSrc);
+                    if (file.DestName == "boot.sdi" && !File.Exists(srcPath))
+                    {
+                        srcPath = Path.Combine(wimBootDir, @"DVD\PCAT\boot.sdi");
+                    }
+                    if (file.DestName == "boot.sdi" && !File.Exists(srcPath))
+                    {
+                        srcPath = Path.Combine(mountDir, @"Windows\System32\boot.sdi");
+                    }
+
+                    if (File.Exists(srcPath))
+                    {
+                        string destPath = Path.Combine(cacheDir, file.DestName);
+                        File.Copy(srcPath, destPath, true);
+                        AppendLog($"[INFO] Copiado para cache: {file.DestName}");
+                    }
+                    else
+                    {
+                        AppendLog($"[WARNING] Arquivo de boot não encontrado no WIM: {file.RelSrc}");
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                AppendLog($"[WARNING] Erro ao extrair arquivos de boot da imagem WIM: {ex.Message}");
+            }
+        }
+
+        private void CopyBootFile(string fileName, string destPath, string cacheDir, string hostFallbackPath)
+        {
+            if (!string.IsNullOrEmpty(cacheDir) && Directory.Exists(cacheDir))
+            {
+                string cachedFile = Path.Combine(cacheDir, fileName);
+                if (File.Exists(cachedFile))
+                {
+                    try
+                    {
+                        // Ensure destination directory exists
+                        string? destDir = Path.GetDirectoryName(destPath);
+                        if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
+                        
+                        File.Copy(cachedFile, destPath, true);
+                        AppendLog($"[INFO] Copiado {Path.GetFileName(destPath)} a partir do cache do WIM.");
+                        return;
+                    }
+                    catch (Exception ex)
+                    {
+                        AppendLog($"[WARNING] Erro ao copiar do cache para {destPath}: {ex.Message}");
+                    }
+                }
+            }
+
+            if (File.Exists(hostFallbackPath))
+            {
+                try
+                {
+                    // Ensure destination directory exists
+                    string? destDir = Path.GetDirectoryName(destPath);
+                    if (!string.IsNullOrEmpty(destDir)) Directory.CreateDirectory(destDir);
+
+                    File.Copy(hostFallbackPath, destPath, true);
+                    AppendLog($"[INFO] Copiado {Path.GetFileName(destPath)} a partir do sistema local.");
+                }
+                catch (Exception ex)
+                {
+                    AppendLog($"[ERROR] Erro ao copiar {hostFallbackPath} para {destPath}: {ex.Message}");
+                }
+            }
+            else
+            {
+                AppendLog($"[WARNING] Arquivo de boot {Path.GetFileName(destPath)} não encontrado em cache nem no sistema local.");
             }
         }
     }

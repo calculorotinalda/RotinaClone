@@ -14,6 +14,9 @@ namespace RotinaClone.App
                 {
                     System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
 
+                    // Set optimal screen resolution under WinPE
+                    ResolutionHelper.SetOptimalResolution();
+
                     // Run wpeinit.exe to ensure storage drivers and WMI are initialized in WinPE
                     try
                     {
@@ -33,6 +36,31 @@ namespace RotinaClone.App
                     catch (Exception ex)
                     {
                         LogHelper.AppendLog($"[WARNING] Falha ao executar wpeinit.exe em segundo plano: {ex.Message}");
+                    }
+
+                    // Run diskpart to online and rescan storage disks (SATA, NVMe, USB)
+                    try
+                    {
+                        string diskpartPath = System.IO.Path.Combine(systemDir, "diskpart.exe");
+                        if (System.IO.File.Exists(diskpartPath))
+                        {
+                            string tempScript = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "init_pe_disks.txt");
+                            System.IO.File.WriteAllText(tempScript, "san policy=OnlineAll\r\nrescan\r\n");
+                            var psi = new System.Diagnostics.ProcessStartInfo
+                            {
+                                FileName = diskpartPath,
+                                Arguments = $"/s \"{tempScript}\"",
+                                CreateNoWindow = true,
+                                UseShellExecute = false
+                            };
+                            var process = System.Diagnostics.Process.Start(psi);
+                            process?.WaitForExit();
+                            try { System.IO.File.Delete(tempScript); } catch { }
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        LogHelper.AppendLog($"[WARNING] Falha ao executar diskpart init em segundo plano: {ex.Message}");
                     }
                 }
             }
