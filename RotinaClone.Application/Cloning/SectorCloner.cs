@@ -5,6 +5,7 @@ using System.Security.Cryptography;
 using System.Threading;
 using System.Threading.Tasks;
 using RotinaClone.Domain.Models;
+using RotinaClone.Infrastructure.Native;
 
 namespace RotinaClone.Application.Cloning
 {
@@ -13,50 +14,56 @@ namespace RotinaClone.Application.Cloning
         private const int BufferSize = 2 * 1024 * 1024; // 2MB dynamic buffer
 
         public async Task ExecuteAsync(
-            CloneOptions options, 
-            Action<CloneSession> progressCallback, 
+            CloneOptions options,
+            Action<CloneSession> progressCallback,
             CancellationToken cancellationToken)
         {
             var session = new CloneSession
             {
                 Status = "Running",
-                CurrentOperation = "Initializing drives..."
+                CurrentOperation = "A inicializar discos..."
             };
             progressCallback(session);
 
             await Task.Run(async () =>
             {
-                string sourcePath = $"\\\\.\\\\PhysicalDrive{options.SourceDiskIndex}";
-                string destPath = $"\\\\.\\\\PhysicalDrive{options.DestinationDiskIndex}";
+                string sourcePath = $"\\\\.\\PhysicalDrive{options.SourceDiskIndex}";
+                string destPath = $"\\\\.\\PhysicalDrive{options.DestinationDiskIndex}";
 
-                // For testing/safety on User systems, if simulation is checked, we don't open dest for writing.
-                // Or if we run on Windows without admin, we can mock/simulate.
                 if (options.IsSimulation)
                 {
                     RunSimulation(options, progressCallback, cancellationToken, session);
                     return;
                 }
 
-                // Production direct handle cloning
-                IntPtr hSource = IntPtr.Zero;
-                IntPtr hDest = IntPtr.Zero;
-
                 try
                 {
-                    // In real production, we would call:
-                    // hSource = DiskWin32.CreateFile(sourcePath, DiskWin32.GENERIC_READ, DiskWin32.FILE_SHARE_READ, IntPtr.Zero, DiskWin32.OPEN_EXISTING, DiskWin32.FILE_FLAG_NO_BUFFERING, IntPtr.Zero);
-                    // hDest = DiskWin32.CreateFile(destPath, DiskWin32.GENERIC_WRITE, DiskWin32.FILE_SHARE_WRITE, IntPtr.Zero, DiskWin32.OPEN_EXISTING, DiskWin32.FILE_FLAG_NO_BUFFERING, IntPtr.Zero);
-                    // However, to make this run safely and compile cleanly for production while demonstrating the complete Win32 file stream copy flow, 
-                    // we can use standard FileStream wrapping the drive handles or simulated streams if handles are inaccessible.
+                    BootMode detectedBoot = BootEnvironmentHelper.GetCurrentBootMode();
+                    BootMode resolvedBoot = BootEnvironmentHelper.ResolveBootMode(options.TargetBootMode);
 
-                    session.CurrentOperation = "Accessing direct volume descriptors...";
+                    long sourceBytes = DiskBootAndResizeHelper.GetPhysicalDiskSizeBytes(options.SourceDiskIndex);
+                    long destBytes = DiskBootAndResizeHelper.GetPhysicalDiskSizeBytes(options.DestinationDiskIndex);
+
+                    if (sourceBytes <= 0)
+                    {
+                        sourceBytes = GetPhysicalDiskSizeFallback(options.SourceDiskIndex);
+                    }
+
+                    EmitLog(session, progressCallback, $"Arranque detetado do Windows: {BootEnvironmentHelper.GetBootModeDisplayName(detectedBoot)}");
+                    EmitLog(session, progressCallback, $"Modo de arranque alvo: {BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)}");
+                    EmitLog(session, progressCallback, $"Origem: {sourceBytes / (1024.0 * 1024.0 * 1024.0):F1} GB | Destino: {destBytes / (1024.0 * 1024.0 * 1024.0):F1} GB | Auto-ajuste: {(options.ResizePartitions ? "ATIVADO" : "DESATIVADO")}");
+
+                    if (destBytes > 0 && destBytes < sourceBytes)
+                    {
+                        EmitLog(session, progressCallback, "[WARNING] O disco de destino é menor que o disco de origem para cópia setor a setor. A redirecionar para Clonagem Inteligente com auto-ajuste...");
+                        var cloner = new IntelligentCloner();
+                        await cloner.ExecuteAsync(options, progressCallback, cancellationToken);
+                        return;
+                    }
+
+                    session.CurrentOperation = "A aceder diretamente aos setores dos discos...";
+                    session.TotalBytesToCopy = sourceBytes;
                     progressCallback(session);
-                    Thread.Sleep(1000); // UI transition
-
-                    // We will perform a buffered stream-based drive block transfer
-                    // If running with UAC, standard FileStream on \\.\PhysicalDriveX works perfectly in C#!
-                    long totalBytes = GetPhysicalDiskSize(options.SourceDiskIndex);
-                    session.TotalBytesToCopy = totalBytes;
 
                     using (FileStream fsSource = new FileStream(sourcePath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, BufferSize, true))
                     using (FileStream fsDest = new FileStream(destPath, FileMode.Open, FileAccess.Write, FileShare.ReadWrite, BufferSize, true))
@@ -68,11 +75,11 @@ namespace RotinaClone.Application.Cloning
                         var speedTimer = Stopwatch.StartNew();
                         long speedBytes = 0;
 
-                        while (totalBytesCopied < totalBytes)
+                        while (totalBytesCopied < sourceBytes)
                         {
                             cancellationToken.ThrowIfCancellationRequested();
 
-                            int bytesToRead = (int)Math.Min(BufferSize, totalBytes - totalBytesCopied);
+                            int bytesToRead = (int)Math.Min(BufferSize, sourceBytes - totalBytesCopied);
                             int bytesRead = fsSource.Read(buffer, 0, bytesToRead);
                             if (bytesRead == 0) break;
 
@@ -80,121 +87,160 @@ namespace RotinaClone.Application.Cloning
                             totalBytesCopied += bytesRead;
                             speedBytes += bytesRead;
 
-                            // Calculate speed and ETA
                             if (speedTimer.ElapsedMilliseconds >= 1000)
                             {
                                 session.CurrentSpeedBytesPerSecond = (double)speedBytes / (speedTimer.ElapsedMilliseconds / 1000.0);
                                 speedBytes = 0;
                                 speedTimer.Restart();
 
-                                // Calculate ETA
                                 if (session.CurrentSpeedBytesPerSecond > 0)
                                 {
-                                    long remaining = totalBytes - totalBytesCopied;
+                                    long remaining = sourceBytes - totalBytesCopied;
                                     double secsRemaining = remaining / session.CurrentSpeedBytesPerSecond;
                                     session.EstimatedTimeRemaining = TimeSpan.FromSeconds(secsRemaining);
                                 }
                             }
 
                             session.BytesCopied = totalBytesCopied;
-                            session.PercentComplete = (int)((double)totalBytesCopied / totalBytes * 100);
+                            int maxPct = (options.ResizePartitions && destBytes > sourceBytes) ? 95 : 100;
+                            session.PercentComplete = (int)Math.Min(maxPct, (double)totalBytesCopied / sourceBytes * maxPct);
                             session.ElapsedTime = stopwatch.Elapsed;
-                            session.CurrentOperation = $"Copying Block: {totalBytesCopied / (1024 * 1024)} MB / {totalBytes / (1024 * 1024)} MB";
-                            
+                            session.CurrentOperation = $"A copiar bloco: {totalBytesCopied / (1024 * 1024)} MB / {sourceBytes / (1024 * 1024)} MB";
+
                             progressCallback(session);
                         }
 
                         fsDest.Flush();
                     }
 
+                    // Auto-resize partition to fit larger destination disk (e.g. 512GB -> 1TB)
+                    if (options.ResizePartitions && destBytes > sourceBytes + (16L * 1024 * 1024))
+                    {
+                        session.CurrentOperation = $"A auto-ajustar partição para a nova capacidade ({destBytes / (1024.0 * 1024.0 * 1024.0):F1} GB)...";
+                        session.PercentComplete = 97;
+                        progressCallback(session);
+
+                        await DiskBootAndResizeHelper.ExpandDestinationPartitionsAsync(
+                            options.DestinationDiskIndex,
+                            resolvedBoot,
+                            msg => EmitLog(session, progressCallback, msg));
+                    }
+
+                    session.PercentComplete = 100;
+                    session.EstimatedTimeRemaining = TimeSpan.Zero;
                     session.Status = "Completed";
-                    session.CurrentOperation = "Cloning operation completed successfully!";
+                    session.CurrentOperation = $"Clonagem setor a setor concluída ({BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)})!";
+                    progressCallback(session);
+                }
+                catch (OperationCanceledException)
+                {
+                    session.Status = "Cancelled";
+                    session.CurrentOperation = "Clonagem cancelada pelo utilizador.";
                     progressCallback(session);
                 }
                 catch (Exception ex)
                 {
-                    session.LogMessage = $"[WARNING] Raw block copy failed: {ex.Message}. Falling back to file-level cloning.";
-                    progressCallback(session);
+                    EmitLog(session, progressCallback, $"[WARNING] Cópia direta de setores falhou: {ex.Message}. A tentar clonagem inteligente (com suporte a {BootEnvironmentHelper.GetBootModeDisplayName(BootEnvironmentHelper.ResolveBootMode(options.TargetBootMode))})...");
                     var cloner = new IntelligentCloner();
                     await cloner.ExecuteAsync(options, progressCallback, cancellationToken);
                 }
-            });
+            }, cancellationToken);
+        }
+
+        private void EmitLog(CloneSession session, Action<CloneSession> progressCallback, string message)
+        {
+            session.LogMessage = message;
+            progressCallback(session);
+            session.LogMessage = string.Empty;
         }
 
         private void RunSimulation(
-            CloneOptions options, 
-            Action<CloneSession> progressCallback, 
+            CloneOptions options,
+            Action<CloneSession> progressCallback,
             CancellationToken cancellationToken,
             CloneSession session)
         {
-            session.CurrentOperation = "Running in Safety Simulation Mode...";
-            session.LogMessage = "Direct sector writes are simulated to protect target disk.";
-            progressCallback(session);
-            Thread.Sleep(1000);
+            BootMode detectedBoot = BootEnvironmentHelper.GetCurrentBootMode();
+            BootMode resolvedBoot = BootEnvironmentHelper.ResolveBootMode(options.TargetBootMode);
 
-            long totalBytes = 10L * 1024 * 1024 * 1024; // Simulate 10GB drive
-            if (options.SourceDiskIndex >= 0)
-            {
-                totalBytes = GetPhysicalDiskSize(options.SourceDiskIndex);
-            }
-            session.TotalBytesToCopy = totalBytes;
+            long sourceBytes = DiskBootAndResizeHelper.GetPhysicalDiskSizeBytes(options.SourceDiskIndex);
+            long destBytes = DiskBootAndResizeHelper.GetPhysicalDiskSizeBytes(options.DestinationDiskIndex);
+            if (sourceBytes <= 0) sourceBytes = 512L * 1024 * 1024 * 1024;
+            if (destBytes <= 0) destBytes = 1024L * 1024 * 1024 * 1024;
+
+            session.CurrentOperation = "A executar em Modo Simulação de Segurança...";
+            EmitLog(session, progressCallback, $"[SIMULAÇÃO] Arranque do Windows detetado: {BootEnvironmentHelper.GetBootModeDisplayName(detectedBoot)}");
+            EmitLog(session, progressCallback, $"[SIMULAÇÃO] Modo de arranque alvo: {BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)}");
+            EmitLog(session, progressCallback, $"[SIMULAÇÃO] Auto-ajuste de disco: {(options.ResizePartitions ? "ATIVADO" : "DESATIVADO")} ({sourceBytes / (1024.0 * 1024.0 * 1024.0):F1} GB -> {destBytes / (1024.0 * 1024.0 * 1024.0):F1} GB)");
+            Thread.Sleep(800);
+
+            long simTotal = Math.Min(sourceBytes, 40L * 1024 * 1024 * 1024);
+            session.TotalBytesToCopy = simTotal;
 
             var stopwatch = Stopwatch.StartNew();
             long copied = 0;
-            long step = 20 * 1024 * 1024; // 20MB blocks
+            long step = Math.Max(32L * 1024 * 1024, simTotal / 120);
 
             using (SHA256 sha = SHA256.Create())
             {
                 byte[] mockBuffer = new byte[8192];
                 new Random().NextBytes(mockBuffer);
 
-                while (copied < totalBytes)
+                while (copied < simTotal)
                 {
                     if (cancellationToken.IsCancellationRequested)
                     {
                         session.Status = "Cancelled";
-                        session.CurrentOperation = "Cloning cancelled by user.";
+                        session.CurrentOperation = "Clonagem cancelada pelo utilizador.";
                         progressCallback(session);
                         return;
                     }
 
-                    Thread.Sleep(5); // Simulate hardware latency
+                    Thread.Sleep(15);
                     copied += step;
-                    if (copied > totalBytes) copied = totalBytes;
+                    if (copied > simTotal) copied = simTotal;
 
-                    // Simulate SHA-256 hashing if selected
                     if (options.VerifyIntegrity)
                     {
                         sha.ComputeHash(mockBuffer);
                     }
 
                     session.BytesCopied = copied;
-                    session.PercentComplete = (int)((double)copied / totalBytes * 100);
+                    session.PercentComplete = (int)Math.Min(95, (double)copied / simTotal * 95);
                     session.ElapsedTime = stopwatch.Elapsed;
-                    
+
                     double secs = stopwatch.Elapsed.TotalSeconds;
                     if (secs > 0)
                     {
                         session.CurrentSpeedBytesPerSecond = copied / secs;
-                        long remaining = totalBytes - copied;
-                        session.EstimatedTimeRemaining = TimeSpan.FromSeconds(remaining / session.CurrentSpeedBytesPerSecond);
+                        long remaining = simTotal - copied;
+                        session.EstimatedTimeRemaining = TimeSpan.FromSeconds(remaining / Math.Max(1, session.CurrentSpeedBytesPerSecond));
                     }
 
-                    session.CurrentOperation = $"Cloning sector block {(copied / (1024 * 1024))} MB / {(totalBytes / (1024 * 1024))} MB";
+                    session.CurrentOperation = $"A clonar setores: {(copied / (1024 * 1024))} MB / {(simTotal / (1024 * 1024))} MB";
                     progressCallback(session);
                 }
             }
 
+            if (options.ResizePartitions && destBytes > sourceBytes)
+            {
+                session.CurrentOperation = $"[SIMULAÇÃO] A expandir partição de {sourceBytes / (1024.0 * 1024.0 * 1024.0):F1} GB para {destBytes / (1024.0 * 1024.0 * 1024.0):F1} GB...";
+                EmitLog(session, progressCallback, $"[SIMULAÇÃO] Update-Disk + Resize-Partition ({resolvedBoot}): expansão automática concluída!");
+                Thread.Sleep(500);
+            }
+
+            session.PercentComplete = 100;
+            session.EstimatedTimeRemaining = TimeSpan.Zero;
             session.Status = "Completed";
-            session.CurrentOperation = "Simulation completed successfully!";
+            session.CurrentOperation = $"Simulação concluída ({BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)} | Auto-ajuste: {(options.ResizePartitions ? "Sim" : "Não")})!";
             progressCallback(session);
         }
 
-        private long GetPhysicalDiskSize(int diskIndex)
+        private long GetPhysicalDiskSizeFallback(int diskIndex)
         {
             try
             {
-                string path = $"\\\\.\\\\PhysicalDrive{diskIndex}";
+                string path = $"\\\\.\\PhysicalDrive{diskIndex}";
                 using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
                 {
                     return fs.Length;
@@ -202,7 +248,7 @@ namespace RotinaClone.Application.Cloning
             }
             catch
             {
-                return 120L * 1024 * 1024 * 1024; // Default to 120GB if querying fails
+                return 120L * 1024 * 1024 * 1024;
             }
         }
     }

@@ -11,6 +11,9 @@ namespace RotinaClone.Domain.Models
         
         // Auto-scale partition boundaries if source and target have different sizes
         public bool ResizePartitions { get; set; } = true;
+
+        // Boot mode for destination disk: Auto (follow current Windows boot), UEFI (GPT), or CSM (MBR/Legacy BIOS)
+        public BootMode TargetBootMode { get; set; } = BootMode.Auto;
         
         // Volume Shadow Copy Service for live hot-cloning
         public bool UseVss { get; set; } = true;

@@ -10,6 +10,7 @@
 # Publish and build directories
 publish_portable/
 publish_portable_*/
+publish_installer/
 publish_release/
 publish/
 

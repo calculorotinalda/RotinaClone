@@ -92,7 +92,20 @@ namespace RotinaClone.Infrastructure.Native
             public byte[] Buffer;
         }
 
-        // UEFI Detection P/Invoke
+        public enum FIRMWARE_TYPE : int
+        {
+            FirmwareTypeUnknown = 0,
+            FirmwareTypeBios = 1,
+            FirmwareTypeUefi = 2,
+            FirmwareTypeMax = 3
+        }
+
+        // Official Windows 8/10/11 UEFI vs Legacy BIOS (CSM) detection API
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool GetFirmwareType(out FIRMWARE_TYPE firmwareType);
+
+        // UEFI Detection P/Invoke fallback
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
         public static extern uint GetFirmwareEnvironmentVariable(
             string lpName,

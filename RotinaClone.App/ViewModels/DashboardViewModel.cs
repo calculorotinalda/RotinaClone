@@ -16,8 +16,10 @@ namespace RotinaClone.App.ViewModels
         private readonly WmiMonitorService _wmiMonitor;
         
         private ObservableCollection<DiskInfo> _disks = new ObservableCollection<DiskInfo>();
-        private string _osName = "Windows 11 Enterprise";
-        private string _bootType = "UEFI Secure Boot";
+        private string _osName = "Windows 11";
+        private string _osShortTitle = "Windows 11";
+        private string _bootTitle = "UEFI Boot";
+        private string _bootType = "Modo UEFI (GPT)";
         private int _totalDisksCount;
         private string _systemDiskModel = "Unknown";
         private double _availableSpaceGB;
@@ -34,6 +36,18 @@ namespace RotinaClone.App.ViewModels
         {
             get => _osName;
             set => SetProperty(ref _osName, value);
+        }
+
+        public string OsShortTitle
+        {
+            get => _osShortTitle;
+            set => SetProperty(ref _osShortTitle, value);
+        }
+
+        public string BootTitle
+        {
+            get => _bootTitle;
+            set => SetProperty(ref _bootTitle, value);
         }
 
         public string BootType
@@ -91,8 +105,18 @@ namespace RotinaClone.App.ViewModels
 
             try
             {
-                OsName = _diskService.GetOperatingSystemName();
-                BootType = _diskService.IsUefiBoot() ? "UEFI Mode (Secure Boot)" : "Legacy BIOS Mode";
+                string detectedOs = _diskService.GetOperatingSystemName();
+                bool isUefi = _diskService.IsUefiBoot();
+                OsName = detectedOs;
+                OsShortTitle = detectedOs.Contains("Windows 11", StringComparison.OrdinalIgnoreCase)
+                    ? "Windows 11"
+                    : detectedOs.Contains("Windows 10", StringComparison.OrdinalIgnoreCase)
+                        ? "Windows 10"
+                        : detectedOs.Contains("Server", StringComparison.OrdinalIgnoreCase)
+                            ? "Windows Server"
+                            : "Windows";
+                BootTitle = isUefi ? "UEFI Boot" : "CSM / Legacy";
+                BootType = isUefi ? "Modo UEFI (GPT)" : "Modo CSM / Legacy BIOS (MBR)";
 
                 var rawDisks = await _diskService.GetDisksAsync();
                 

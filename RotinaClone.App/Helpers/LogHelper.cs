@@ -6,7 +6,6 @@ namespace RotinaClone.App.Helpers
     public static class LogHelper
     {
         private static readonly string PrimaryLogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RotinaClone", "logs", "log.txt");
-        private static readonly string SecondaryLogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "log.txt");
 
         static LogHelper()
         {
@@ -18,7 +17,7 @@ namespace RotinaClone.App.Helpers
             try
             {
                 var primaryFolder = Path.GetDirectoryName(PrimaryLogPath);
-                if (!Directory.Exists(primaryFolder))
+                if (!string.IsNullOrEmpty(primaryFolder) && !Directory.Exists(primaryFolder))
                 {
                     Directory.CreateDirectory(primaryFolder);
                 }
@@ -26,17 +25,6 @@ namespace RotinaClone.App.Helpers
                 if (!File.Exists(PrimaryLogPath))
                 {
                     File.WriteAllText(PrimaryLogPath, string.Empty);
-                }
-
-                var secondaryFolder = Path.GetDirectoryName(SecondaryLogPath);
-                if (!Directory.Exists(secondaryFolder))
-                {
-                    Directory.CreateDirectory(secondaryFolder);
-                }
-
-                if (!File.Exists(SecondaryLogPath))
-                {
-                    File.WriteAllText(SecondaryLogPath, string.Empty);
                 }
             }
             catch
@@ -55,14 +43,6 @@ namespace RotinaClone.App.Helpers
             catch
             {
                 // ignore primary log failures
-            }
-            try
-            {
-                File.AppendAllText(SecondaryLogPath, timestamped);
-            }
-            catch
-            {
-                // ignore secondary log failures
             }
         }
     }

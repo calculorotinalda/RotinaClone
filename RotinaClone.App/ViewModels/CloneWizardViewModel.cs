@@ -26,6 +26,10 @@ namespace RotinaClone.App.ViewModels
         
         private bool _isSectorBySector = false;
         private bool _isIntelligent = true;
+        private bool _resizePartitions = true;
+        private BootMode _selectedBootMode = BootMode.Auto;
+        private string _detectedBootModeText = "UEFI (GPT)";
+        private string _resizePreviewText = "Auto-ajuste ativo: as partições serão ajustadas automaticamente ao disco de destino.";
         private bool _align4K = true;
         private bool _useVss = true;
         private bool _verifyIntegrity = true;
@@ -36,6 +40,7 @@ namespace RotinaClone.App.ViewModels
         private string _speedText = "0.0 MB/s";
         private string _elapsedTimeText = "00:00:00";
         private string _remainingTimeText = "00:00:00";
+        private string _copiedSummaryText = "0.0 GB / 0.0 GB";
         private string _currentOperationText = string.Empty;
         private string _operationLogs = string.Empty;
 
@@ -58,13 +63,13 @@ namespace RotinaClone.App.ViewModels
         public DiskInfo? SelectedSourceDisk
         {
             get => _selectedSourceDisk;
-            set { SetProperty(ref _selectedSourceDisk, value); UpdateStepNavigationState(); }
+            set { SetProperty(ref _selectedSourceDisk, value); UpdateStepNavigationState(); UpdateResizePreview(); }
         }
 
         public DiskInfo? SelectedDestinationDisk
         {
             get => _selectedDestinationDisk;
-            set { SetProperty(ref _selectedDestinationDisk, value); UpdateStepNavigationState(); }
+            set { SetProperty(ref _selectedDestinationDisk, value); UpdateStepNavigationState(); UpdateResizePreview(); }
         }
 
         public bool IsSectorBySector
@@ -79,6 +84,56 @@ namespace RotinaClone.App.ViewModels
             set { SetProperty(ref _isIntelligent, value); if (value) IsSectorBySector = false; }
         }
 
+        public bool ResizePartitions
+        {
+            get => _resizePartitions;
+            set { SetProperty(ref _resizePartitions, value); UpdateResizePreview(); }
+        }
+
+        public string ResizePreviewText
+        {
+            get => _resizePreviewText;
+            set => SetProperty(ref _resizePreviewText, value);
+        }
+
+        public string DetectedBootModeText
+        {
+            get => _detectedBootModeText;
+            set => SetProperty(ref _detectedBootModeText, value);
+        }
+
+        public BootMode SelectedBootMode
+        {
+            get => _selectedBootMode;
+            set
+            {
+                if (SetProperty(ref _selectedBootMode, value))
+                {
+                    OnPropertyChanged(nameof(IsBootModeAuto));
+                    OnPropertyChanged(nameof(IsBootModeUefi));
+                    OnPropertyChanged(nameof(IsBootModeCsm));
+                }
+            }
+        }
+
+        public bool IsBootModeAuto
+        {
+            get => _selectedBootMode == BootMode.Auto;
+            set { if (value) SelectedBootMode = BootMode.Auto; }
+        }
+
+        public bool IsBootModeUefi
+        {
+            get => _selectedBootMode == BootMode.Uefi;
+            set { if (value) SelectedBootMode = BootMode.Uefi; }
+        }
+
+        public bool IsBootModeCsm
+        {
+            get => _selectedBootMode == BootMode.Csm;
+            set { if (value) SelectedBootMode = BootMode.Csm; }
+        }
+
         public bool Align4K { get => _align4K; set => SetProperty(ref _align4K, value); }
         public bool UseVss { get => _useVss; set => SetProperty(ref _useVss, value); }
         public bool VerifyIntegrity { get => _verifyIntegrity; set => SetProperty(ref _verifyIntegrity, value); }
@@ -89,6 +144,7 @@ namespace RotinaClone.App.ViewModels
         public string SpeedText { get => _speedText; set => SetProperty(ref _speedText, value); }
         public string ElapsedTimeText { get => _elapsedTimeText; set => SetProperty(ref _elapsedTimeText, value); }
         public string RemainingTimeText { get => _remainingTimeText; set => SetProperty(ref _remainingTimeText, value); }
+        public string CopiedSummaryText { get => _copiedSummaryText; set => SetProperty(ref _copiedSummaryText, value); }
         public string CurrentOperationText { get => _currentOperationText; set => SetProperty(ref _currentOperationText, value); }
         public string OperationLogs
         {
@@ -117,6 +173,10 @@ namespace RotinaClone.App.ViewModels
             BackCommand = new RelayCommand(PrevStep);
             StartCommand = new RelayCommand(async () => await StartCloningAsync());
             CancelCommand = new RelayCommand(CancelCloning);
+
+            DetectedBootModeText = _diskService.IsUefiBoot()
+                ? "UEFI (GPT)"
+                : "CSM / Legacy BIOS (MBR)";
 
             try
             {
@@ -170,6 +230,37 @@ namespace RotinaClone.App.ViewModels
             }
         }
 
+        private void UpdateResizePreview()
+        {
+            if (SelectedSourceDisk == null || SelectedDestinationDisk == null)
+            {
+                ResizePreviewText = ResizePartitions
+                    ? "Auto-ajuste ativo: as partições serão ajustadas automaticamente à capacidade do disco de destino."
+                    : "Auto-ajuste desativado: mantém o tamanho original das partições.";
+                return;
+            }
+
+            double srcGb = SelectedSourceDisk.TotalSizeGB;
+            double dstGb = SelectedDestinationDisk.TotalSizeGB;
+
+            if (!ResizePartitions)
+            {
+                ResizePreviewText = $"Tamanho original mantido ({srcGb:F1} GB). Espaço extra no destino ficará não alocado.";
+            }
+            else if (dstGb > srcGb + 1.0)
+            {
+                ResizePreviewText = $"Expansão automática ativa: {srcGb:F1} GB → {dstGb:F1} GB (todo o espaço do disco de destino será aproveitado).";
+            }
+            else if (dstGb < srcGb - 1.0)
+            {
+                ResizePreviewText = $"Ajuste automático ativo: {srcGb:F1} GB → {dstGb:F1} GB (partições reduzidas automaticamente para caber no destino).";
+            }
+            else
+            {
+                ResizePreviewText = $"Auto-ajuste ativo ({srcGb:F1} GB → {dstGb:F1} GB): partições ajustadas automaticamente.";
+            }
+        }
+
         private async Task StartCloningAsync()
         {
             if (SelectedSourceDisk == null || SelectedDestinationDisk == null) return;
@@ -177,9 +268,20 @@ namespace RotinaClone.App.ViewModels
             CurrentStep = 4; // Move to progress screen
             IsCloningRunning = true;
             IsCloningComplete = false;
+            CopiedSummaryText = "0.0 GB / 0.0 GB";
+
+            string bootModeLabel = SelectedBootMode switch
+            {
+                BootMode.Uefi => "UEFI (GPT)",
+                BootMode.Csm => "CSM / Legacy BIOS (MBR)",
+                _ => $"Automático ({DetectedBootModeText})"
+            };
+
             OperationLogs = $"[INFO] Sessão iniciada às {DateTime.Now:HH:mm:ss}\n";
-            OperationLogs += $"[INFO] Origem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model})\n";
-            OperationLogs += $"[INFO] Destino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model})\n";
+            OperationLogs += $"[INFO] Origem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model} - {SelectedSourceDisk.TotalSizeGB:F1} GB)\n";
+            OperationLogs += $"[INFO] Destino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model} - {SelectedDestinationDisk.TotalSizeGB:F1} GB)\n";
+            OperationLogs += $"[INFO] Modo de Arranque: {bootModeLabel}\n";
+            OperationLogs += $"[INFO] Auto-ajuste de tamanho do disco: {(ResizePartitions ? "ATIVADO" : "DESATIVADO")}\n";
             OperationLogs += $"[INFO] Modo Simulação: {IsSimulation}\n";
 
             _cts = new CancellationTokenSource();
@@ -190,6 +292,8 @@ namespace RotinaClone.App.ViewModels
                 DestinationDiskIndex = SelectedDestinationDisk.Index,
                 IsSectorBySector = IsSectorBySector,
                 IsIntelligent = IsIntelligent,
+                ResizePartitions = ResizePartitions,
+                TargetBootMode = SelectedBootMode,
                 Align4K = Align4K,
                 UseVss = UseVss,
                 VerifyIntegrity = VerifyIntegrity,
@@ -208,6 +312,10 @@ namespace RotinaClone.App.ViewModels
                         SpeedText = $"{session.CurrentSpeedMB:F1} MB/s";
                         ElapsedTimeText = session.ElapsedTime.ToString(@"hh\:mm\:ss");
                         RemainingTimeText = session.EstimatedTimeRemaining.ToString(@"hh\:mm\:ss");
+
+                        double copiedGb = session.BytesCopied / (1024.0 * 1024.0 * 1024.0);
+                        double totalGb = session.TotalBytesToCopy / (1024.0 * 1024.0 * 1024.0);
+                        CopiedSummaryText = $"{copiedGb:F1} GB / {totalGb:F1} GB";
 
                         if (!string.IsNullOrEmpty(session.LogMessage))
                         {

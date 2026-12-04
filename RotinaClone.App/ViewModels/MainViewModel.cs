@@ -85,17 +85,6 @@ namespace RotinaClone.App.ViewModels
                         writer.WriteLine($"[INFO] Application started at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
                     }
                 }
-
-                // Secondary log location for easy development access (project root)
-                var devLogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "log.txt");
-                if (!File.Exists(devLogPath))
-                {
-                    using (var fs = new FileStream(devLogPath, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite))
-                    using (var writer = new StreamWriter(fs, Encoding.UTF8))
-                    {
-                        writer.WriteLine($"[INFO] Development log created at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-                    }
-                }
             }
             catch
             {
@@ -112,14 +101,6 @@ namespace RotinaClone.App.ViewModels
                 Directory.CreateDirectory(folder);
                 var logFile = Path.Combine(folder, "log.txt");
                 using (var fs = new FileStream(logFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
-                using (var writer = new StreamWriter(fs, Encoding.UTF8))
-                {
-                    writer.WriteLine(message);
-                }
-
-                // Secondary development log (project root)
-                var devLogPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "log.txt");
-                using (var fs = new FileStream(devLogPath, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
                 using (var writer = new StreamWriter(fs, Encoding.UTF8))
                 {
                     writer.WriteLine(message);

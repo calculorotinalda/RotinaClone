@@ -70,6 +70,8 @@ namespace RotinaClone.CLI
             Console.WriteLine("  --target <index>                   Index do disco de destino.");
             Console.WriteLine("  --intelligent                      Ativa a cópia inteligente (padrão).");
             Console.WriteLine("  --sector                           Ativa a cópia setor a setor.");
+            Console.WriteLine("  --boot <auto|uefi|csm>             Modo de arranque do destino (padrão: auto, segue o boot do Windows).");
+            Console.WriteLine("  --no-resize                        Desativa o auto-ajuste de partições ao tamanho do disco de destino.");
             Console.WriteLine("  --execute                          Desativa a simulação (gravação real!).");
         }
 
@@ -99,6 +101,14 @@ namespace RotinaClone.CLI
             int target = GetArgValueInt(args, "--target", -1);
             bool sector = args.Contains("--sector");
             bool execute = args.Contains("--execute");
+            bool noResize = args.Contains("--no-resize");
+            string bootArg = GetArgValueString(args, "--boot", "auto").ToLowerInvariant();
+            BootMode bootMode = bootArg switch
+            {
+                "uefi" => BootMode.Uefi,
+                "csm" or "bios" or "mbr" => BootMode.Csm,
+                _ => BootMode.Auto
+            };
 
             if (source == -1 || target == -1)
             {
@@ -114,10 +124,12 @@ namespace RotinaClone.CLI
                 DestinationDiskIndex = target,
                 IsSectorBySector = sector,
                 IsIntelligent = !sector,
+                ResizePartitions = !noResize,
+                TargetBootMode = bootMode,
                 IsSimulation = !execute
             };
 
-            Console.WriteLine($"\n[INFO] Iniciando clonagem (Simulação: {options.IsSimulation})...");
+            Console.WriteLine($"\n[INFO] Iniciando clonagem (Simulação: {options.IsSimulation} | Auto-ajuste: {options.ResizePartitions} | Boot: {options.TargetBootMode})...");
             var engine = new CloningEngine();
             
             using (var cts = new CancellationTokenSource())
@@ -171,6 +183,16 @@ namespace RotinaClone.CLI
             if (index != -1 && index + 1 < args.Length && int.TryParse(args[index + 1], out int val))
             {
                 return val;
+            }
+            return defaultValue;
+        }
+
+        private static string GetArgValueString(string[] args, string flag, string defaultValue)
+        {
+            int index = Array.IndexOf(args, flag);
+            if (index != -1 && index + 1 < args.Length && !string.IsNullOrWhiteSpace(args[index + 1]))
+            {
+                return args[index + 1];
             }
             return defaultValue;
         }

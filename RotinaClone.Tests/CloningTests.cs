@@ -1,19 +1,25 @@
+using System.Collections.Generic;
 using Xunit;
+using RotinaClone.Application.Cloning;
 using RotinaClone.Domain.Models;
+using RotinaClone.Infrastructure.Native;
 
 namespace RotinaClone.Tests
 {
     public class CloningTests
     {
+        private const long GiB = 1024L * 1024 * 1024;
+
         [Fact]
         public void TestCloneOptionsDefaultValues()
         {
             var options = new CloneOptions();
-            
-            // Verify default safety simulation switch is ON
+
             Assert.True(options.IsSimulation);
             Assert.True(options.IsIntelligent);
             Assert.False(options.IsSectorBySector);
+            Assert.True(options.ResizePartitions);
+            Assert.Equal(BootMode.Auto, options.TargetBootMode);
             Assert.True(options.UseVss);
             Assert.True(options.Align4K);
         }
@@ -23,14 +29,178 @@ namespace RotinaClone.Tests
         {
             var partition = new PartitionInfo
             {
-                TotalSize = 100L * 1024 * 1024 * 1024, // 100GB
-                UsedSize = 30L * 1024 * 1024 * 1024   // 30GB
+                TotalSize = 100L * GiB,
+                UsedSize = 30L * GiB
             };
 
             Assert.Equal(100.0, partition.TotalSizeGB);
             Assert.Equal(30.0, partition.UsedSizeGB);
             Assert.Equal(70.0, partition.FreeSizeGB);
             Assert.Equal(30.0, partition.UsedPercent);
+        }
+
+        [Fact]
+        public void TestAutoResize_512GB_To_1TB_UefiMode()
+        {
+            var sources = new List<SourcePartitionSpec>
+            {
+                new SourcePartitionSpec
+                {
+                    DriveLetter = "C:",
+                    Label = "Windows",
+                    FileSystem = "NTFS",
+                    OriginalSizeBytes = 476L * GiB,
+                    UsedSizeBytes = 120L * GiB,
+                    IsWindowsOs = true
+                }
+            };
+
+            long dest1TB = 931L * GiB;
+            var plan = PartitionLayoutPlanner.BuildPlan(sources, dest1TB, BootMode.Uefi, resizePartitions: true, isWindowsDisk: true);
+            plan.BootPartitionTempLetter = "S";
+            plan.DataPartitions[0].AssignedTempLetter = "T";
+
+            Assert.True(plan.IsValid);
+            Assert.Equal("GPT", plan.PartitionStyle);
+            Assert.Single(plan.DataPartitions);
+            Assert.True(plan.DataPartitions[0].UseRemainingSpace);
+            // Must expand far beyond the original 476GB to nearly the full 931GB
+            Assert.True(plan.DataPartitions[0].TargetSizeBytes > 930L * GiB);
+
+            string script = PartitionLayoutPlanner.GenerateDiskpartScript(1, plan, align4K: true);
+            Assert.Contains("convert gpt", script);
+            Assert.Contains("create partition efi size=260", script);
+            Assert.Contains("create partition msr size=16", script);
+            Assert.Contains("create partition primary align=1024", script);
+            Assert.DoesNotContain("active", script);
+        }
+
+        [Fact]
+        public void TestAutoResize_512GB_To_1TB_CsmMode()
+        {
+            var sources = new List<SourcePartitionSpec>
+            {
+                new SourcePartitionSpec
+                {
+                    DriveLetter = "C:",
+                    Label = "Windows",
+                    FileSystem = "NTFS",
+                    OriginalSizeBytes = 476L * GiB,
+                    UsedSizeBytes = 120L * GiB,
+                    IsWindowsOs = true
+                }
+            };
+
+            long dest1TB = 931L * GiB;
+            var plan = PartitionLayoutPlanner.BuildPlan(sources, dest1TB, BootMode.Csm, resizePartitions: true, isWindowsDisk: true);
+            plan.BootPartitionTempLetter = "S";
+            plan.DataPartitions[0].AssignedTempLetter = "T";
+
+            Assert.True(plan.IsValid);
+            Assert.Equal("MBR", plan.PartitionStyle);
+            Assert.True(plan.DataPartitions[0].UseRemainingSpace);
+            Assert.True(plan.DataPartitions[0].TargetSizeBytes > 930L * GiB);
+
+            string script = PartitionLayoutPlanner.GenerateDiskpartScript(1, plan, align4K: true);
+            Assert.Contains("convert mbr", script);
+            Assert.Contains("create partition primary size=500 align=1024", script);
+            Assert.Contains("active", script);
+            Assert.DoesNotContain("create partition efi", script);
+        }
+
+        [Fact]
+        public void TestNoResize_512GB_To_1TB_PreservesOriginalSize()
+        {
+            var sources = new List<SourcePartitionSpec>
+            {
+                new SourcePartitionSpec
+                {
+                    DriveLetter = "C:",
+                    Label = "Windows",
+                    FileSystem = "NTFS",
+                    OriginalSizeBytes = 476L * GiB,
+                    UsedSizeBytes = 120L * GiB,
+                    IsWindowsOs = true
+                }
+            };
+
+            long dest1TB = 931L * GiB;
+            var plan = PartitionLayoutPlanner.BuildPlan(sources, dest1TB, BootMode.Uefi, resizePartitions: false, isWindowsDisk: true);
+
+            Assert.True(plan.IsValid);
+            Assert.False(plan.DataPartitions[0].UseRemainingSpace);
+            Assert.Equal(476L * GiB, plan.DataPartitions[0].TargetSizeBytes);
+
+            string script = PartitionLayoutPlanner.GenerateDiskpartScript(1, plan, align4K: true);
+            Assert.Contains($"create partition primary size={476L * 1024}", script);
+        }
+
+        [Fact]
+        public void TestAutoResize_MultiplePartitions_ProportionalExpansion()
+        {
+            var sources = new List<SourcePartitionSpec>
+            {
+                new SourcePartitionSpec
+                {
+                    DriveLetter = "C:",
+                    Label = "OS",
+                    FileSystem = "NTFS",
+                    OriginalSizeBytes = 200L * GiB,
+                    UsedSizeBytes = 80L * GiB,
+                    IsWindowsOs = true
+                },
+                new SourcePartitionSpec
+                {
+                    DriveLetter = "D:",
+                    Label = "Dados",
+                    FileSystem = "NTFS",
+                    OriginalSizeBytes = 250L * GiB,
+                    UsedSizeBytes = 100L * GiB,
+                    IsWindowsOs = false
+                }
+            };
+
+            long dest1TB = 900L * GiB;
+            var plan = PartitionLayoutPlanner.BuildPlan(sources, dest1TB, BootMode.Uefi, resizePartitions: true, isWindowsDisk: true);
+
+            Assert.True(plan.IsValid);
+            Assert.Equal(2, plan.DataPartitions.Count);
+            Assert.False(plan.DataPartitions[0].UseRemainingSpace);
+            Assert.True(plan.DataPartitions[1].UseRemainingSpace);
+            Assert.True(plan.DataPartitions[0].TargetSizeBytes > 350L * GiB);
+            Assert.True(plan.DataPartitions[1].TargetSizeBytes > 450L * GiB);
+        }
+
+        [Fact]
+        public void TestAutoResize_FailsWhenUsedDataExceedsTargetDisk()
+        {
+            var sources = new List<SourcePartitionSpec>
+            {
+                new SourcePartitionSpec
+                {
+                    DriveLetter = "C:",
+                    Label = "OS",
+                    FileSystem = "NTFS",
+                    OriginalSizeBytes = 900L * GiB,
+                    UsedSizeBytes = 600L * GiB,
+                    IsWindowsOs = true
+                }
+            };
+
+            long dest512GB = 476L * GiB;
+            var plan = PartitionLayoutPlanner.BuildPlan(sources, dest512GB, BootMode.Uefi, resizePartitions: true, isWindowsDisk: true);
+
+            Assert.False(plan.IsValid);
+            Assert.False(string.IsNullOrWhiteSpace(plan.ValidationError));
+        }
+
+        [Fact]
+        public void TestBootModeResolution()
+        {
+            Assert.Equal(BootMode.Uefi, BootEnvironmentHelper.ResolveBootMode(BootMode.Uefi));
+            Assert.Equal(BootMode.Csm, BootEnvironmentHelper.ResolveBootMode(BootMode.Csm));
+            var autoResolved = BootEnvironmentHelper.ResolveBootMode(BootMode.Auto);
+            Assert.True(autoResolved == BootMode.Uefi || autoResolved == BootMode.Csm);
         }
     }
 }

@@ -14,14 +14,22 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net8.0-windows</TargetFramework>
+    <AssemblyName>RotinaClone</AssemblyName>
+    <RootNamespace>RotinaClone.App</RootNamespace>
+    <Version>1.1.0</Version>
+    <Product>Rotina Clone Enterprise Edition</Product>
+    <Company>Rotina Clone Enterprise</Company>
     <Nullable>enable</Nullable>
     <ApplicationIcon>icons\icon.ico</ApplicationIcon>
     <UseWPF>true</UseWPF>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <IncludeAllContentForSelfExtract>true</IncludeAllContentForSelfExtract>
+    <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
   </PropertyGroup>
 
   <ItemGroup>
-    <None Include="icons\icon.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Resource Include="icons\icon.ico" />
   </ItemGroup>
 
 </Project>

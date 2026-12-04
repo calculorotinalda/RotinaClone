@@ -113,35 +113,53 @@ namespace RotinaClone.App.Components
                     partBg = new SolidColorBrush(Color.FromArgb(20, 255, 255, 255)); // Recovery/RAW/MSR
                 }
 
+                // Resolve a clean human-readable partition/volume name (never show raw WMI "Disco #0, Partição #1")
+                string cleanName = part.Name?.Trim() ?? string.Empty;
+                if (string.IsNullOrEmpty(cleanName) || cleanName.Contains("#"))
+                {
+                    cleanName = !string.IsNullOrEmpty(part.DriveLetter)
+                        ? "Disco Local"
+                        : (part.PartitionType.Equals("EFI", System.StringComparison.OrdinalIgnoreCase)
+                            ? "Sistema EFI"
+                            : part.PartitionType.Equals("Recovery", System.StringComparison.OrdinalIgnoreCase)
+                                ? "Recuperação"
+                                : $"Partição {part.Index + 1}");
+                }
+
+                string labelText = string.IsNullOrEmpty(part.DriveLetter)
+                    ? cleanName
+                    : $"{cleanName} ({part.DriveLetter})";
+
                 var border = new Border
                 {
                     Background = partBg,
                     BorderBrush = FindResource("CardBorder") as Brush,
                     BorderThickness = new Thickness(i == 0 ? 0 : 1, 0, 0, 0),
                     CornerRadius = corner,
-                    ToolTip = $"Tipo: {part.PartitionType}\nSist. Ficheiros: {part.FileSystem}\nOffset: {part.StartOffset} bytes"
+                    ToolTip = $"Volume: {labelText}\nTipo: {part.PartitionType}\nSist. Ficheiros: {part.FileSystem}\nTamanho: {part.TotalSizeGB:F1} GB (Livre: {part.FreeSizeGB:F1} GB)\nOffset: {part.StartOffset} bytes"
                 };
 
                 // Add grid inner contents (Name, FileSystem, Space info)
                 var container = new Grid { Margin = new Thickness(6, 4, 6, 4) };
                 
-                // For data partitions, add a mini progress indicator bar inside the block representing used space!
-                if (part.TotalSize > 0 && part.UsedSize > 0 && !part.IsSystem && part.FileSystem.Equals("NTFS"))
+                // Mini progress indicator bar inside mounted partitions representing used space
+                if (part.TotalSize > 0 && part.UsedSize > 0 && !string.IsNullOrEmpty(part.DriveLetter) && part.FileSystem.Equals("NTFS", System.StringComparison.OrdinalIgnoreCase))
                 {
-                    var progressGrid = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Height = 4, Margin = new Thickness(0, 0, 0, 2) };
-                    progressGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(part.UsedPercent, GridUnitType.Star) });
-                    progressGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(100 - part.UsedPercent, GridUnitType.Star) });
+                    var progressGrid = new Grid { VerticalAlignment = VerticalAlignment.Bottom, Height = 4, Margin = new Thickness(0, 0, 0, 1) };
+                    double usedPct = System.Math.Clamp(part.UsedPercent, 1.0, 100.0);
+                    progressGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(usedPct, GridUnitType.Star) });
+                    progressGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(System.Math.Max(0.1, 100.0 - usedPct), GridUnitType.Star) });
 
-                    var fill = new Border { Background = FindResource("PrimaryAccent") as Brush, CornerRadius = new CornerRadius(2) };
+                    var fillBrush = part.IsSystem
+                        ? FindResource("InfoColor") as Brush
+                        : FindResource("PrimaryAccent") as Brush;
+                    var fill = new Border { Background = fillBrush, CornerRadius = new CornerRadius(2), Opacity = 0.75 };
                     progressGrid.Children.Add(fill);
                     Grid.SetColumn(fill, 0);
                     container.Children.Add(progressGrid);
                 }
 
                 var labelStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                
-                string labelText = string.IsNullOrEmpty(part.DriveLetter) ? part.Name : $"({part.DriveLetter}) {part.Name}";
-                if (string.IsNullOrEmpty(labelText)) labelText = $"Partição {part.Index}";
 
                 labelStack.Children.Add(new TextBlock
                 {
@@ -154,7 +172,7 @@ namespace RotinaClone.App.Components
                 });
 
                 string sizeText = $"{part.TotalSizeGB:F1} GB";
-                if (part.FileSystem.Equals("NTFS") && !part.IsSystem)
+                if (!string.IsNullOrEmpty(part.DriveLetter) && part.TotalSize > 0 && part.FreeSize >= 0)
                 {
                     sizeText = $"{part.UsedSizeGB:F1} GB / {part.TotalSizeGB:F1} GB";
                 }

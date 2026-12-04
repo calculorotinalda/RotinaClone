@@ -911,9 +911,10 @@ namespace RotinaClone.App.ViewModels
                 string system32Dir = Path.Combine(mountDir, "Windows", "System32");
                 string winpeshlPath = Path.Combine(system32Dir, "winpeshl.ini");
                 
+                string exeFileName = Path.GetFileName(Environment.ProcessPath) ?? "RotinaClone.exe";
                 string winpeshlContent = "[LaunchApps]\r\n" +
                                          "%SYSTEMROOT%\\System32\\wpeinit.exe\r\n" +
-                                         "\"%SYSTEMDRIVE%\\Program Files\\RotinaClone\\RotinaClone.App.exe\"\r\n";
+                                         $"\"%SYSTEMDRIVE%\\Program Files\\RotinaClone\\{exeFileName}\"\r\n";
                 
                 File.WriteAllText(winpeshlPath, winpeshlContent, System.Text.Encoding.ASCII);
                 AppendLog("[INFO] Ficheiro winpeshl.ini criado com sucesso.");

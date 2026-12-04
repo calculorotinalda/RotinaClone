@@ -10,6 +10,7 @@ namespace RotinaClone.Domain.Interfaces
         Task<DiskInfo?> GetDiskDetailsAsync(int index);
         Task RefreshDisksAsync();
         bool IsUefiBoot();
+        BootMode GetSystemBootMode();
         string GetOperatingSystemName();
     }
 }

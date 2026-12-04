@@ -88,7 +88,7 @@
                     </StackPanel>
 
                     <!-- Sidebar Footer -->
-                    <TextBlock Grid.Row="2" Text="v1.0.0 Stable (x64)" Foreground="{DynamicResource TextSecondary}" 
+                    <TextBlock Grid.Row="2" Text="v1.1.0 Stable (x64)" Foreground="{DynamicResource TextSecondary}" 
                                FontSize="10" FontWeight="SemiBold" HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Grid>
             </Border>

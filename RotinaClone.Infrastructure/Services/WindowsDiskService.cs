@@ -102,6 +102,34 @@ namespace RotinaClone.Infrastructure.Services
                     // Ignore MSFT_PhysicalDisk query failures (e.g., on Windows 7)
                 }
 
+                // 2b. Query MSFT_Disk for accurate PartitionStyle (1 = MBR, 2 = GPT, 0 = RAW)
+                try
+                {
+                    using (var searcher = new ManagementObjectSearcher(@"root\Microsoft\Windows\Storage", "SELECT Number, PartitionStyle FROM MSFT_Disk"))
+                    using (var collection = searcher.Get())
+                    {
+                        foreach (ManagementObject md in collection)
+                        {
+                            try
+                            {
+                                int number = Convert.ToInt32(md["Number"]);
+                                if (diskMap.TryGetValue(number, out var disk))
+                                {
+                                    ushort style = Convert.ToUInt16(md["PartitionStyle"]);
+                                    if (style == 1) disk.PartitionStyle = "MBR";
+                                    else if (style == 2) disk.PartitionStyle = "GPT";
+                                    else disk.PartitionStyle = "RAW";
+                                }
+                            }
+                            catch { }
+                        }
+                    }
+                }
+                catch
+                {
+                    // Ignore MSFT_Disk query failures
+                }
+
                 // Query Partitions and Drive Letters
                 foreach (var disk in list)
                 {
@@ -440,16 +468,20 @@ namespace RotinaClone.Infrastructure.Services
         {
             try
             {
-                // Query partition layout style (GPT/MBR)
-                using (var searcher = new ManagementObjectSearcher($"SELECT * FROM Win32_DiskDrive WHERE Index = {disk.Index}"))
-                using (var collection = searcher.Get())
+                // Fallback partition layout style (GPT/MBR) only if MSFT_Disk did not set it
+                if (string.IsNullOrEmpty(disk.PartitionStyle) || disk.PartitionStyle == "RAW")
                 {
-                    foreach (ManagementObject drive in collection)
+                    using (var searcher = new ManagementObjectSearcher($"SELECT Signature FROM Win32_DiskDrive WHERE Index = {disk.Index}"))
+                    using (var collection = searcher.Get())
                     {
-                        string partStyle = drive["Partitions"] != null ? "MBR" : "GPT"; // basic heuristic
-                        // WMI Win32_DiskDrive doesn't directly show GPT/MBR, but we can check Signature or PartitionStyle
-                        var signature = drive["Signature"];
-                        disk.PartitionStyle = signature != null && Convert.ToInt64(signature) != 0 ? "MBR" : "GPT";
+                        foreach (ManagementObject drive in collection)
+                        {
+                            var signature = drive["Signature"];
+                            if (signature != null)
+                            {
+                                disk.PartitionStyle = Convert.ToInt64(signature) != 0 ? "MBR" : "GPT";
+                            }
+                        }
                     }
                 }
 
@@ -463,18 +495,20 @@ namespace RotinaClone.Infrastructure.Services
                         try
                         {
                             int index = Convert.ToInt32(part["Index"]);
-                            string name = part["Name"]?.ToString() ?? $"Partition {index}";
+                            string rawWmiName = part["Name"]?.ToString() ?? string.Empty;
+                            string rawPartType = part["Type"]?.ToString() ?? string.Empty;
                             long size = Convert.ToInt64(part["Size"]);
                             long offset = Convert.ToInt64(part["StartingOffset"]);
                             bool bootable = Convert.ToBoolean(part["BootPartition"]);
                             bool primary = Convert.ToBoolean(part["PrimaryPartition"]);
 
                             string driveLetter = string.Empty;
+                            string volumeLabel = string.Empty;
                             string fileSystem = "RAW";
                             long freeSpace = 0;
                             long usedSpace = size;
 
-                            // Associate Partition with Logical Disk to get Drive Letter and Filesystem info
+                            // Associate Partition with Logical Disk to get Drive Letter, Volume Label, and Filesystem info
                             string assocQuery = $"ASSOCIATORS OF {{Win32_DiskPartition.DeviceID='{part["DeviceID"]}'}} WHERE AssocClass = Win32_LogicalDiskToPartition";
                             using (var assocSearcher = new ManagementObjectSearcher(assocQuery))
                             using (var logicalDisks = assocSearcher.Get())
@@ -482,9 +516,23 @@ namespace RotinaClone.Infrastructure.Services
                                 foreach (ManagementObject ld in logicalDisks)
                                 {
                                     driveLetter = ld["DeviceID"]?.ToString() ?? string.Empty; // e.g. C:
+                                    volumeLabel = ld["VolumeName"]?.ToString()?.Trim() ?? string.Empty;
                                     fileSystem = ld["FileSystem"]?.ToString() ?? "RAW";
                                     freeSpace = Convert.ToInt64(ld["FreeSpace"]);
-                                    usedSpace = size - freeSpace;
+                                    usedSpace = Math.Max(0, size - freeSpace);
+
+                                    if (string.IsNullOrEmpty(volumeLabel) && !string.IsNullOrEmpty(driveLetter))
+                                    {
+                                        try
+                                        {
+                                            var di = new DriveInfo(driveLetter);
+                                            if (di.IsReady && !string.IsNullOrWhiteSpace(di.VolumeLabel))
+                                            {
+                                                volumeLabel = di.VolumeLabel.Trim();
+                                            }
+                                        }
+                                        catch { }
+                                    }
 
                                     if (driveLetter.Equals("C:", StringComparison.OrdinalIgnoreCase))
                                     {
@@ -493,18 +541,21 @@ namespace RotinaClone.Infrastructure.Services
                                 }
                             }
 
+                            string friendlyPartType = ClassifyPartitionType(rawPartType, primary, fileSystem, driveLetter);
+                            string friendlyName = ResolveFriendlyPartitionName(volumeLabel, driveLetter, friendlyPartType, rawWmiName, index);
+
                             var partition = new PartitionInfo
                             {
                                 Index = index,
-                                Name = name,
+                                Name = friendlyName,
                                 DriveLetter = driveLetter,
                                 FileSystem = fileSystem,
                                 TotalSize = size,
                                 UsedSize = usedSpace,
                                 FreeSize = freeSpace,
-                                IsSystem = bootable || driveLetter.Equals("C:", StringComparison.OrdinalIgnoreCase),
+                                IsSystem = bootable || driveLetter.Equals("C:", StringComparison.OrdinalIgnoreCase) || friendlyPartType == "EFI",
                                 StartOffset = offset,
-                                PartitionType = primary ? "Primary" : "Extended"
+                                PartitionType = friendlyPartType
                             };
 
                             disk.Partitions.Add(partition);
@@ -525,6 +576,44 @@ namespace RotinaClone.Infrastructure.Services
             }
         }
 
+        private static string ClassifyPartitionType(string rawPartType, bool primary, string fileSystem, string driveLetter)
+        {
+            if (rawPartType.Contains("System", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(driveLetter))
+                return "EFI";
+            if (rawPartType.Contains("Recovery", StringComparison.OrdinalIgnoreCase))
+                return "Recovery";
+            if (rawPartType.Contains("Reserved", StringComparison.OrdinalIgnoreCase))
+                return "MSR";
+            if (string.IsNullOrEmpty(driveLetter) && fileSystem.Equals("FAT32", StringComparison.OrdinalIgnoreCase))
+                return "EFI";
+            return primary ? "Primary" : "Extended";
+        }
+
+        private static string ResolveFriendlyPartitionName(string volumeLabel, string driveLetter, string partitionType, string rawWmiName, int index)
+        {
+            if (!string.IsNullOrWhiteSpace(volumeLabel))
+                return volumeLabel.Trim();
+
+            if (!string.IsNullOrWhiteSpace(driveLetter))
+                return "Disco Local";
+
+            if (partitionType.Equals("EFI", StringComparison.OrdinalIgnoreCase))
+                return "Sistema EFI";
+            if (partitionType.Equals("Recovery", StringComparison.OrdinalIgnoreCase))
+                return "Recuperação";
+            if (partitionType.Equals("MSR", StringComparison.OrdinalIgnoreCase))
+                return "Reservado (MSR)";
+
+            // Never expose raw WMI device strings like "Disco #0, Partição #1" or "Disk #0, Partition #1"
+            if (!string.IsNullOrWhiteSpace(rawWmiName) &&
+                !rawWmiName.Contains("#", StringComparison.Ordinal))
+            {
+                return rawWmiName.Trim();
+            }
+
+            return $"Partição {index + 1}";
+        }
+
         public Task<DiskInfo?> GetDiskDetailsAsync(int index)
         {
             return Task.Run(async () =>
@@ -541,32 +630,29 @@ namespace RotinaClone.Infrastructure.Services
 
         public bool IsUefiBoot()
         {
-            try
-            {
-                // Reading HKLM\System\CurrentControlSet\Control\PEFirmwareType
-                // 1 = BIOS, 2 = UEFI
-                var value = Registry.GetValue(@"HKEY_LOCAL_MACHINE\System\CurrentControlSet\Control", "PEFirmwareType", null);
-                if (value != null)
-                {
-                    int type = Convert.ToInt32(value);
-                    return type == 2;
-                }
-            }
-            catch
-            {
-                // Fallback
-            }
+            return BootEnvironmentHelper.IsUefiBoot();
+        }
 
-            return false;
+        public BootMode GetSystemBootMode()
+        {
+            return BootEnvironmentHelper.GetCurrentBootMode();
         }
 
         public string GetOperatingSystemName()
         {
             try
             {
-                var reg = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName", "Windows");
-                var displayVersion = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DisplayVersion", "");
-                return $"{reg} {displayVersion}".Trim();
+                var productName = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "ProductName", "Windows")?.ToString() ?? "Windows";
+                var displayVersion = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "DisplayVersion", "")?.ToString() ?? "";
+                var buildStr = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SOFTWARE\Microsoft\Windows NT\CurrentVersion", "CurrentBuildNumber", "0")?.ToString() ?? "0";
+
+                // Windows 11 (Build >= 22000) still reports "Windows 10" in ProductName registry key
+                if (int.TryParse(buildStr, out int build) && build >= 22000 && productName.Contains("Windows 10", StringComparison.OrdinalIgnoreCase))
+                {
+                    productName = productName.Replace("Windows 10", "Windows 11", StringComparison.OrdinalIgnoreCase);
+                }
+
+                return $"{productName} {displayVersion}".Trim();
             }
             catch
             {

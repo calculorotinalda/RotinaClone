@@ -1,6 +1,9 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.Linq;
+using System.Management;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -14,293 +17,420 @@ namespace RotinaClone.Application.Cloning
         private const int ClusterSize = 4096; // Standard NTFS cluster size
 
         public async Task ExecuteAsync(
-            CloneOptions options, 
-            Action<CloneSession> progressCallback, 
+            CloneOptions options,
+            Action<CloneSession> progressCallback,
             CancellationToken cancellationToken)
         {
             var session = new CloneSession
             {
                 Status = "Running",
-                CurrentOperation = "Initializing intelligent clone map..."
+                CurrentOperation = "A inicializar motor de clonagem inteligente..."
             };
             progressCallback(session);
 
             if (options.IsSimulation)
             {
-                await Task.Run(() => RunIntelligentSimulation(options, progressCallback, cancellationToken, session));
+                await Task.Run(() => RunIntelligentSimulation(options, progressCallback, cancellationToken, session), cancellationToken);
                 return;
             }
 
-            bool success = await PerformRealFileCopyAsync(options, progressCallback, session, cancellationToken);
-            if (!success)
+            bool success = await PerformRealCloneAsync(options, progressCallback, session, cancellationToken);
+            if (!success && session.Status != "Cancelled")
             {
-                session.LogMessage = "[WARNING] Real file copy failed. Falling back to simulation mode.";
+                session.Status = "Failed";
+                if (string.IsNullOrWhiteSpace(session.CurrentOperation) || session.CurrentOperation.StartsWith("A "))
+                {
+                    session.CurrentOperation = "A clonagem falhou. Verifique os registos para mais detalhes.";
+                }
                 progressCallback(session);
-                await Task.Run(() => RunIntelligentSimulation(options, progressCallback, cancellationToken, session));
             }
         }
 
-        private async Task<bool> PerformRealFileCopyAsync(
-            CloneOptions options, 
-            Action<CloneSession> progressCallback, 
-            CloneSession session, 
+        private void EmitLog(CloneSession session, Action<CloneSession> progressCallback, string message)
+        {
+            session.LogMessage = message;
+            progressCallback(session);
+            session.LogMessage = string.Empty;
+        }
+
+        private async Task<bool> PerformRealCloneAsync(
+            CloneOptions options,
+            Action<CloneSession> progressCallback,
+            CloneSession session,
             CancellationToken cancellationToken)
         {
+            var stopwatch = Stopwatch.StartNew();
             try
             {
-                session.CurrentOperation = "Analisando estrutura de partições de origem...";
-                session.LogMessage = "Iniciando clonagem real via sistema de ficheiros...";
-                progressCallback(session);
+                BootMode detectedBoot = BootEnvironmentHelper.GetCurrentBootMode();
+                BootMode resolvedBoot = BootEnvironmentHelper.ResolveBootMode(options.TargetBootMode);
 
-                var sourceLetters = new List<string>();
-                string sourcePartitionStyle = "GPT";
-                string sourceLabel = "RotinaClone";
-                string sourceFs = "NTFS";
+                session.CurrentOperation = "A analisar arranque do Windows e partições de origem...";
+                EmitLog(session, progressCallback, $"Arranque detetado do Windows: {BootEnvironmentHelper.GetBootModeDisplayName(detectedBoot)}");
+                EmitLog(session, progressCallback, $"Modo de arranque selecionado para o clone: {BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)}");
+                EmitLog(session, progressCallback, $"Auto-ajuste de tamanho do disco: {(options.ResizePartitions ? "ATIVADO" : "DESATIVADO")}");
 
-                using (var searcher = new System.Management.ManagementObjectSearcher($"SELECT * FROM Win32_DiskDrive WHERE Index = {options.SourceDiskIndex}"))
-                using (var collection = searcher.Get())
+                var sourcePartitions = QuerySourcePartitions(options.SourceDiskIndex);
+                if (sourcePartitions.Count == 0)
                 {
-                    foreach (System.Management.ManagementObject drive in collection)
-                    {
-                        var signature = drive["Signature"];
-                        sourcePartitionStyle = signature != null && Convert.ToInt64(signature) != 0 ? "MBR" : "GPT";
-                    }
-                }
-
-                string assocQuery = $"SELECT * FROM Win32_DiskPartition WHERE DiskIndex = {options.SourceDiskIndex}";
-                using (var searcher = new System.Management.ManagementObjectSearcher(assocQuery))
-                using (var collection = searcher.Get())
-                {
-                    foreach (System.Management.ManagementObject part in collection)
-                    {
-                        string partitionDeviceID = part["DeviceID"]?.ToString() ?? string.Empty;
-                        string logicalQuery = $"ASSOCIATORS OF {{Win32_DiskPartition.DeviceID='{partitionDeviceID}'}} WHERE AssocClass = Win32_LogicalDiskToPartition";
-                        using (var logicalSearcher = new System.Management.ManagementObjectSearcher(logicalQuery))
-                        using (var logicalCollection = logicalSearcher.Get())
-                        {
-                            foreach (System.Management.ManagementObject ld in logicalCollection)
-                            {
-                                string letter = ld["DeviceID"]?.ToString();
-                                if (!string.IsNullOrEmpty(letter))
-                                {
-                                    sourceLetters.Add(letter);
-                                    try
-                                    {
-                                        var dInfo = new DriveInfo(letter);
-                                        if (!string.IsNullOrEmpty(dInfo.VolumeLabel))
-                                        {
-                                            sourceLabel = dInfo.VolumeLabel;
-                                        }
-                                        sourceFs = dInfo.DriveFormat;
-                                    }
-                                    catch {}
-                                }
-                            }
-                        }
-                    }
-                }
-
-                if (sourceLetters.Count == 0)
-                {
-                    session.LogMessage = "[ERROR] Nenhuma partição legível encontrada no disco de origem.";
-                    progressCallback(session);
+                    EmitLog(session, progressCallback, "[ERROR] Nenhuma partição legível encontrada no disco de origem.");
                     return false;
                 }
 
-                string sourceLetter = sourceLetters[0];
-                session.LogMessage = $"Partição de origem identificada: {sourceLetter} ({sourceFs}) [Label: {sourceLabel}]";
+                long sourceDiskBytes = DiskBootAndResizeHelper.GetPhysicalDiskSizeBytes(options.SourceDiskIndex);
+                long destDiskBytes = DiskBootAndResizeHelper.GetPhysicalDiskSizeBytes(options.DestinationDiskIndex);
+                if (destDiskBytes <= 0)
+                {
+                    EmitLog(session, progressCallback, $"[ERROR] Não foi possível determinar a capacidade do Disco {options.DestinationDiskIndex}.");
+                    return false;
+                }
+
+                bool isWindowsDisk = sourcePartitions.Any(p => p.IsWindowsOs);
+                EmitLog(session, progressCallback, $"Disco de origem: {sourceDiskBytes / (1024.0 * 1024.0 * 1024.0):F1} GB | Disco de destino: {destDiskBytes / (1024.0 * 1024.0 * 1024.0):F1} GB");
+                EmitLog(session, progressCallback, isWindowsDisk
+                    ? $"Sistema operativo Windows detetado na origem. Será criada estrutura de arranque {resolvedBoot} ({(resolvedBoot == BootMode.Uefi ? "GPT + EFI + MSR" : "MBR + System Reserved Ativa")})."
+                    : $"Disco de dados detetado (sem pasta Windows). Tabela de partições destino: {(resolvedBoot == BootMode.Uefi ? "GPT" : "MBR")}.");
+
+                // Calculate target partition layout (auto-resize or keep original sizes)
+                var plan = PartitionLayoutPlanner.BuildPlan(
+                    sourcePartitions,
+                    destDiskBytes,
+                    resolvedBoot,
+                    options.ResizePartitions,
+                    isWindowsDisk);
+
+                if (!plan.IsValid)
+                {
+                    EmitLog(session, progressCallback, $"[ERROR] {plan.ValidationError}");
+                    session.CurrentOperation = plan.ValidationError;
+                    return false;
+                }
+
+                // Allocate free temporary drive letters so there are no collisions
+                int lettersNeeded = plan.DataPartitions.Count + (plan.IsWindowsDisk ? 1 : 0);
+                var freeLetters = DiskBootAndResizeHelper.AllocateFreeDriveLetters(lettersNeeded);
+                if (freeLetters.Count < lettersNeeded)
+                {
+                    EmitLog(session, progressCallback, "[ERROR] Não existem letras de unidade livres suficientes no Windows para montar as partições de destino.");
+                    return false;
+                }
+
+                int letterIdx = 0;
+                if (plan.IsWindowsDisk)
+                {
+                    plan.BootPartitionTempLetter = freeLetters[letterIdx++];
+                }
+                foreach (var targetPart in plan.DataPartitions)
+                {
+                    targetPart.AssignedTempLetter = freeLetters[letterIdx++];
+                    string resizeTag = targetPart.UseRemainingSpace && options.ResizePartitions
+                        ? "auto-ajustada para o espaço total disponível"
+                        : $"{targetPart.TargetSizeBytes / (1024.0 * 1024.0 * 1024.0):F1} GB";
+                    EmitLog(session, progressCallback,
+                        $"Plano: {targetPart.Source.DriveLetter} ({targetPart.Source.OriginalSizeBytes / (1024.0 * 1024.0 * 1024.0):F1} GB) -> {targetPart.AssignedTempLetter}: ({targetPart.TargetSizeBytes / (1024.0 * 1024.0 * 1024.0):F1} GB, {resizeTag})");
+                }
+
+                cancellationToken.ThrowIfCancellationRequested();
+
+                // Step 1: Partition & format destination disk with diskpart
+                session.CurrentOperation = $"A particionar Disco {options.DestinationDiskIndex} em modo {plan.PartitionStyle} ({resolvedBoot})...";
                 progressCallback(session);
 
-                session.CurrentOperation = "Limpando e particionando disco de destino...";
-                session.LogMessage = $"Executando diskpart no Disco {options.DestinationDiskIndex} (Convertendo para {sourcePartitionStyle})...";
-                progressCallback(session);
-
-                string diskpartScript = $@"
-select disk {options.DestinationDiskIndex}
-clean
-convert {sourcePartitionStyle.ToLower()}
-create partition primary
-format quick fs={sourceFs.ToLower()} label=""{sourceLabel}""
-assign
-";
-                string tempScriptFile = Path.Combine(Path.GetTempPath(), "rotinaclone_diskpart.txt");
+                string diskpartScript = PartitionLayoutPlanner.GenerateDiskpartScript(options.DestinationDiskIndex, plan, options.Align4K);
+                string tempScriptFile = Path.Combine(Path.GetTempPath(), $"rotinaclone_diskpart_{Guid.NewGuid():N}.txt");
                 File.WriteAllText(tempScriptFile, diskpartScript);
-                
-                var dpResult = await PowerShellRunner.RunCommandAsync("diskpart.exe", $"/s \"{tempScriptFile}\"", 30000);
-                try { File.Delete(tempScriptFile); } catch {}
+
+                var dpResult = await PowerShellRunner.RunCommandAsync("diskpart.exe", $"/s \"{tempScriptFile}\"", 120000);
+                try { File.Delete(tempScriptFile); } catch { }
 
                 if (dpResult.ExitCode != 0)
                 {
-                    session.LogMessage = $"[ERROR] Falha no diskpart: {dpResult.Error}";
-                    progressCallback(session);
+                    EmitLog(session, progressCallback, $"[ERROR] Falha no diskpart (código {dpResult.ExitCode}): {dpResult.Error} {dpResult.Output}");
                     return false;
                 }
 
-                session.LogMessage = "Disco de destino particionado e formatado com sucesso.";
-                progressCallback(session);
+                EmitLog(session, progressCallback, $"Disco {options.DestinationDiskIndex} particionado em {plan.PartitionStyle} e formatado com sucesso.");
 
-                string destLetter = string.Empty;
-                session.CurrentOperation = "Aguardando montagem do disco de destino...";
+                // Wait briefly for Windows to mount all newly assigned letters
+                session.CurrentOperation = "A aguardar montagem das partições de destino...";
                 progressCallback(session);
-
-                for (int i = 0; i < 8; i++)
+                for (int attempt = 0; attempt < 10; attempt++)
                 {
-                    await Task.Delay(1000);
-                    var destLetters = GetDiskDriveLetters(options.DestinationDiskIndex);
-                    if (destLetters.Count > 0)
-                    {
-                        destLetter = destLetters[0];
+                    if (plan.DataPartitions.All(p => Directory.Exists(p.AssignedTempLetter + ":\\")))
                         break;
-                    }
+                    await Task.Delay(1000, cancellationToken);
                 }
 
-                if (string.IsNullOrEmpty(destLetter))
+                foreach (var targetPart in plan.DataPartitions)
                 {
-                    session.LogMessage = "[ERROR] Não foi possível obter a letra de unidade do disco de destino após formatação.";
-                    progressCallback(session);
-                    return false;
-                }
-
-                session.LogMessage = $"Partição de destino montada na unidade: {destLetter}";
-                progressCallback(session);
-
-                session.CurrentOperation = "Copiando ficheiros e atributos...";
-                session.LogMessage = $"Executando Robocopy de {sourceLetter}\\ para {destLetter}\\...";
-                progressCallback(session);
-
-                string robocopyArgs = $"\"{sourceLetter}\\\\\\\" \"{destLetter}\\\\\\\" /E /COPY:DAT /R:3 /W:5 /MT:16 /XD \"System Volume Information\" \"$RECYCLE.BIN\"";
-                
-                long totalBytes = GetDirectorySize(sourceLetter + "\\");
-                session.TotalBytesToCopy = totalBytes;
-                
-                var roboResult = await PowerShellRunner.RunCommandAsync("robocopy.exe", robocopyArgs, 3600000, (line) =>
-                {
-                    if (!string.IsNullOrWhiteSpace(line) && !line.Contains("100%") && !line.Contains("New File"))
+                    if (!Directory.Exists(targetPart.AssignedTempLetter + ":\\"))
                     {
-                        session.LogMessage = line.Trim();
-                        progressCallback(session);
+                        EmitLog(session, progressCallback, $"[ERROR] A unidade de destino {targetPart.AssignedTempLetter}: não ficou acessível após a formatação.");
+                        return false;
                     }
-                });
+                }
 
-                if (roboResult.ExitCode >= 8)
+                // Step 2: Copy files for each partition using Robocopy
+                long totalUsedBytes = Math.Max(1, plan.DataPartitions.Sum(p => Math.Max(1, p.Source.UsedSizeBytes)));
+                session.TotalBytesToCopy = totalUsedBytes;
+                long cumulativeCopiedBeforePartition = 0;
+
+                for (int i = 0; i < plan.DataPartitions.Count; i++)
                 {
-                    session.LogMessage = $"[WARNING] Robocopy terminou com código de erro {roboResult.ExitCode}. Alguns ficheiros podem não ter sido copiados.";
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var targetPart = plan.DataPartitions[i];
+                    string srcDrive = targetPart.Source.DriveLetter.TrimEnd('\\');
+                    string dstDrive = targetPart.AssignedTempLetter + ":";
+
+                    session.CurrentOperation = $"A copiar partição {i + 1}/{plan.DataPartitions.Count}: {srcDrive} -> {dstDrive}...";
+                    EmitLog(session, progressCallback, $"A executar Robocopy de {srcDrive}\\ para {dstDrive}\\ (Label: {(string.IsNullOrEmpty(targetPart.CleanLabel) ? "Disco Local" : targetPart.CleanLabel)})...");
+
+                    // /XJ prevents infinite recursion on Windows junctions; skip transient paging/hibernation files
+                    string robocopyArgs = $"\"{srcDrive}\\\\\" \"{dstDrive}\\\\\" /E /COPY:DAT /XJ /R:2 /W:3 /MT:16 /XD \"System Volume Information\" \"$RECYCLE.BIN\" /XF pagefile.sys hiberfil.sys swapfile.sys /NP";
+
+                    var copyCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    var monitorTask = Task.Run(async () =>
+                    {
+                        while (!copyCts.Token.IsCancellationRequested)
+                        {
+                            try
+                            {
+                                var dstInfo = new DriveInfo(dstDrive);
+                                if (dstInfo.IsReady)
+                                {
+                                    long partCopied = Math.Max(0, dstInfo.TotalSize - dstInfo.AvailableFreeSpace);
+                                    long totalCopied = Math.Min(totalUsedBytes, cumulativeCopiedBeforePartition + partCopied);
+
+                                    session.BytesCopied = totalCopied;
+                                    session.ElapsedTime = stopwatch.Elapsed;
+                                    int pct = (int)Math.Min(95, (double)totalCopied / totalUsedBytes * 95.0);
+                                    session.PercentComplete = pct;
+
+                                    double secs = stopwatch.Elapsed.TotalSeconds;
+                                    if (secs > 0.5 && totalCopied > 0)
+                                    {
+                                        session.CurrentSpeedBytesPerSecond = totalCopied / secs;
+                                        long remaining = Math.Max(0, totalUsedBytes - totalCopied);
+                                        session.EstimatedTimeRemaining = TimeSpan.FromSeconds(remaining / Math.Max(1.0, session.CurrentSpeedBytesPerSecond));
+                                    }
+
+                                    progressCallback(session);
+                                }
+                            }
+                            catch { }
+
+                            try { await Task.Delay(1000, copyCts.Token); } catch { break; }
+                        }
+                    }, copyCts.Token);
+
+                    var roboResult = await PowerShellRunner.RunCommandAsync("robocopy.exe", robocopyArgs, 7200000);
+                    copyCts.Cancel();
+                    try { await monitorTask; } catch { }
+
+                    // Robocopy exit codes 0-7 indicate success (with minor skipped/extra info); >= 8 indicates errors
+                    if (roboResult.ExitCode >= 8)
+                    {
+                        EmitLog(session, progressCallback, $"[WARNING] Robocopy em {srcDrive} -> {dstDrive} terminou com código {roboResult.ExitCode}. Alguns ficheiros em uso pelo sistema podem ter sido ignorados.");
+                    }
+                    else
+                    {
+                        EmitLog(session, progressCallback, $"Cópia de {srcDrive} -> {dstDrive} concluída (código Robocopy: {roboResult.ExitCode}).");
+                    }
+
+                    cumulativeCopiedBeforePartition += Math.Max(1, targetPart.Source.UsedSizeBytes);
+                }
+
+                // Step 3: Configure Windows Bootloader (UEFI or CSM)
+                if (plan.IsWindowsDisk)
+                {
+                    var osPart = plan.DataPartitions.FirstOrDefault(p => p.Source.IsWindowsOs) ?? plan.DataPartitions[0];
+                    session.CurrentOperation = $"A configurar arranque do Windows ({BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)})...";
+                    session.PercentComplete = 96;
                     progressCallback(session);
+
+                    bool bootOk = await DiskBootAndResizeHelper.ConfigureWindowsBootAsync(
+                        osPart.AssignedTempLetter,
+                        plan.BootPartitionTempLetter,
+                        resolvedBoot,
+                        msg => EmitLog(session, progressCallback, msg));
+
+                    if (!bootOk)
+                    {
+                        EmitLog(session, progressCallback, "[WARNING] Os ficheiros foram copiados, mas a configuração automática do arranque devolveu um aviso. Verifique os logs.");
+                    }
                 }
 
-                try
-                {
-                    var driveInfo = new DriveInfo(destLetter);
-                    driveInfo.VolumeLabel = sourceLabel;
-                    session.LogMessage = $"Nome da unidade de destino alterado para: {sourceLabel}";
-                }
-                catch (Exception ex)
-                {
-                    session.LogMessage = $"[WARNING] Não foi possível mudar o nome da unidade de destino: {ex.Message}";
-                }
-
+                session.BytesCopied = totalUsedBytes;
                 session.PercentComplete = 100;
+                session.ElapsedTime = stopwatch.Elapsed;
+                session.EstimatedTimeRemaining = TimeSpan.Zero;
                 session.Status = "Completed";
-                session.CurrentOperation = "Clonagem de disco concluída com sucesso!";
-                session.LogMessage = "Processo finalizado.";
-                progressCallback(session);
+                session.CurrentOperation = $"Clonagem concluída ({BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)} | Auto-ajuste: {(options.ResizePartitions ? "Sim" : "Não")})!";
+                EmitLog(session, progressCallback, "Processo finalizado com sucesso.");
                 return true;
+            }
+            catch (OperationCanceledException)
+            {
+                session.Status = "Cancelled";
+                session.CurrentOperation = "Clonagem cancelada pelo utilizador.";
+                EmitLog(session, progressCallback, "[WARNING] Operação cancelada.");
+                return false;
             }
             catch (Exception ex)
             {
-                session.LogMessage = $"[ERROR] Falha na clonagem de ficheiros: {ex.Message}";
-                progressCallback(session);
+                EmitLog(session, progressCallback, $"[ERROR] Falha na clonagem: {ex.Message}");
                 return false;
             }
         }
 
-        private List<string> GetDiskDriveLetters(int diskIndex)
+        private List<SourcePartitionSpec> QuerySourcePartitions(int sourceDiskIndex)
         {
-            var letters = new List<string>();
+            var result = new List<SourcePartitionSpec>();
             try
             {
-                string query = $"SELECT * FROM Win32_DiskPartition WHERE DiskIndex = {diskIndex}";
-                using (var searcher = new System.Management.ManagementObjectSearcher(query))
+                string assocQuery = $"SELECT * FROM Win32_DiskPartition WHERE DiskIndex = {sourceDiskIndex}";
+                using (var searcher = new ManagementObjectSearcher(assocQuery))
                 using (var collection = searcher.Get())
                 {
-                    foreach (System.Management.ManagementObject part in collection)
+                    var orderedParts = new List<(long Offset, ManagementObject Part)>();
+                    foreach (ManagementObject part in collection)
+                    {
+                        long off = part["StartingOffset"] != null ? Convert.ToInt64(part["StartingOffset"]) : 0;
+                        orderedParts.Add((off, part));
+                    }
+
+                    foreach (var (_, part) in orderedParts.OrderBy(p => p.Offset))
                     {
                         string partitionDeviceID = part["DeviceID"]?.ToString() ?? string.Empty;
+                        long partSize = part["Size"] != null ? Convert.ToInt64(part["Size"]) : 0;
+
                         string logicalQuery = $"ASSOCIATORS OF {{Win32_DiskPartition.DeviceID='{partitionDeviceID}'}} WHERE AssocClass = Win32_LogicalDiskToPartition";
-                        using (var logicalSearcher = new System.Management.ManagementObjectSearcher(logicalQuery))
+                        using (var logicalSearcher = new ManagementObjectSearcher(logicalQuery))
                         using (var logicalCollection = logicalSearcher.Get())
                         {
-                            foreach (System.Management.ManagementObject ld in logicalCollection)
+                            foreach (ManagementObject ld in logicalCollection)
                             {
-                                string letter = ld["DeviceID"]?.ToString();
-                                if (!string.IsNullOrEmpty(letter))
+                                string? letter = ld["DeviceID"]?.ToString();
+                                if (string.IsNullOrWhiteSpace(letter)) continue;
+
+                                string label = ld["VolumeName"]?.ToString()?.Trim() ?? string.Empty;
+                                string fs = ld["FileSystem"]?.ToString() ?? "NTFS";
+                                long totalSize = ld["Size"] != null ? Convert.ToInt64(ld["Size"]) : partSize;
+                                long freeSpace = ld["FreeSpace"] != null ? Convert.ToInt64(ld["FreeSpace"]) : 0;
+                                long usedSize = Math.Max(0, totalSize - freeSpace);
+
+                                bool hasWindows = false;
+                                try
                                 {
-                                    letters.Add(letter);
+                                    var dInfo = new DriveInfo(letter);
+                                    if (dInfo.IsReady)
+                                    {
+                                        if (string.IsNullOrEmpty(label) && !string.IsNullOrWhiteSpace(dInfo.VolumeLabel))
+                                            label = dInfo.VolumeLabel.Trim();
+                                        fs = dInfo.DriveFormat;
+                                        totalSize = dInfo.TotalSize;
+                                        usedSize = Math.Max(0, dInfo.TotalSize - dInfo.TotalFreeSpace);
+                                    }
+                                    hasWindows = Directory.Exists(Path.Combine(letter + "\\", "Windows"));
                                 }
+                                catch { }
+
+                                result.Add(new SourcePartitionSpec
+                                {
+                                    DriveLetter = letter,
+                                    Label = label,
+                                    FileSystem = fs,
+                                    OriginalSizeBytes = totalSize,
+                                    UsedSizeBytes = usedSize,
+                                    IsWindowsOs = hasWindows
+                                });
                             }
                         }
                     }
                 }
             }
-            catch {}
-            return letters;
-        }
+            catch { }
 
-        private long GetDirectorySize(string path)
-        {
-            try
-            {
-                long size = 0;
-                foreach (var file in Directory.GetFiles(path, "*", SearchOption.AllDirectories))
-                {
-                    size += new FileInfo(file).Length;
-                }
-                return Math.Max(size, 1);
-            }
-            catch
-            {
-                return 10L * 1024 * 1024 * 1024;
-            }
+            return result;
         }
 
         private void RunIntelligentSimulation(
-            CloneOptions options, 
-            Action<CloneSession> progressCallback, 
+            CloneOptions options,
+            Action<CloneSession> progressCallback,
             CancellationToken cancellationToken,
             CloneSession session)
         {
-            session.CurrentOperation = "Analyzing partition file allocation tables...";
-            progressCallback(session);
-            Thread.Sleep(1500);
+            BootMode detectedBoot = BootEnvironmentHelper.GetCurrentBootMode();
+            BootMode resolvedBoot = BootEnvironmentHelper.ResolveBootMode(options.TargetBootMode);
 
-            long totalBytes = 100L * 1024 * 1024 * 1024;
-            long usedBytes = 40L * 1024 * 1024 * 1024;
-            
+            long srcBytes = DiskBootAndResizeHelper.GetPhysicalDiskSizeBytes(options.SourceDiskIndex);
+            long dstBytes = DiskBootAndResizeHelper.GetPhysicalDiskSizeBytes(options.DestinationDiskIndex);
+            if (srcBytes <= 0) srcBytes = 512L * 1024 * 1024 * 1024;
+            if (dstBytes <= 0) dstBytes = 1024L * 1024 * 1024 * 1024;
+
+            var simSources = QuerySourcePartitions(options.SourceDiskIndex);
+            if (simSources.Count == 0)
+            {
+                simSources.Add(new SourcePartitionSpec
+                {
+                    DriveLetter = "C:",
+                    Label = "Windows",
+                    FileSystem = "NTFS",
+                    OriginalSizeBytes = srcBytes - (300L * 1024 * 1024),
+                    UsedSizeBytes = (long)(srcBytes * 0.35),
+                    IsWindowsOs = true
+                });
+            }
+
+            bool isWin = simSources.Any(p => p.IsWindowsOs);
+            var plan = PartitionLayoutPlanner.BuildPlan(simSources, dstBytes, resolvedBoot, options.ResizePartitions, isWin);
+
+            session.CurrentOperation = "A analisar arranque do Windows e tabela de partições (Simulação)...";
+            EmitLog(session, progressCallback, $"[SIMULAÇÃO] Arranque do Windows detetado: {BootEnvironmentHelper.GetBootModeDisplayName(detectedBoot)}");
+            EmitLog(session, progressCallback, $"[SIMULAÇÃO] Modo de arranque do clone: {BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)}");
+            EmitLog(session, progressCallback, $"[SIMULAÇÃO] Origem: {srcBytes / (1024.0 * 1024.0 * 1024.0):F1} GB -> Destino: {dstBytes / (1024.0 * 1024.0 * 1024.0):F1} GB | Auto-ajuste: {(options.ResizePartitions ? "ATIVADO" : "DESATIVADO")}");
+
+            if (plan.IsValid)
+            {
+                foreach (var p in plan.DataPartitions)
+                {
+                    EmitLog(session, progressCallback,
+                        $"[SIMULAÇÃO] Partição {p.Source.DriveLetter}: {p.Source.OriginalSizeBytes / (1024.0 * 1024.0 * 1024.0):F1} GB -> {p.TargetSizeBytes / (1024.0 * 1024.0 * 1024.0):F1} GB ({plan.PartitionStyle})");
+                }
+            }
+            else
+            {
+                EmitLog(session, progressCallback, $"[SIMULAÇÃO] Aviso de validação: {plan.ValidationError}");
+            }
+
+            Thread.Sleep(900);
+
+            long usedBytes = Math.Max(10L * 1024 * 1024 * 1024, Math.Min(40L * 1024 * 1024 * 1024, simSources.Sum(s => s.UsedSizeBytes)));
             session.TotalBytesToCopy = usedBytes;
-            session.CurrentOperation = "Calculating sector map (excluding unallocated clusters)...";
+            session.CurrentOperation = "A calcular mapa de clusters utilizados...";
             progressCallback(session);
-            Thread.Sleep(1000);
+            Thread.Sleep(600);
 
             var stopwatch = Stopwatch.StartNew();
             long copied = 0;
-            long step = 32 * 1024 * 1024;
+            long step = Math.Max(32L * 1024 * 1024, usedBytes / 120);
 
             while (copied < usedBytes)
             {
                 if (cancellationToken.IsCancellationRequested)
                 {
                     session.Status = "Cancelled";
-                    session.CurrentOperation = "Intelligent clone cancelled by user.";
+                    session.CurrentOperation = "Clonagem inteligente cancelada pelo utilizador.";
                     progressCallback(session);
                     return;
                 }
 
-                Thread.Sleep(8);
+                Thread.Sleep(15);
                 copied += step;
                 if (copied > usedBytes) copied = usedBytes;
 
                 session.BytesCopied = copied;
-                session.PercentComplete = (int)((double)copied / usedBytes * 100);
+                session.PercentComplete = (int)Math.Min(96, (double)copied / usedBytes * 96);
                 session.ElapsedTime = stopwatch.Elapsed;
 
                 double secs = stopwatch.Elapsed.TotalSeconds;
@@ -308,26 +438,36 @@ assign
                 {
                     session.CurrentSpeedBytesPerSecond = copied / secs;
                     long remaining = usedBytes - copied;
-                    session.EstimatedTimeRemaining = TimeSpan.FromSeconds(remaining / session.CurrentSpeedBytesPerSecond);
+                    session.EstimatedTimeRemaining = TimeSpan.FromSeconds(remaining / Math.Max(1, session.CurrentSpeedBytesPerSecond));
                 }
 
-                session.CurrentOperation = $"Copying allocated clusters: {(copied / (1024 * 1024))} MB / {(usedBytes / (1024 * 1024))} MB (NTFS Optimized)";
+                session.CurrentOperation = $"A copiar clusters alocados: {(copied / (1024 * 1024))} MB / {(usedBytes / (1024 * 1024))} MB";
                 progressCallback(session);
             }
 
+            // Simulate boot setup
+            string bootCmd = resolvedBoot == BootMode.Uefi
+                ? "bcdboot T:\\Windows /s S: /f UEFI"
+                : "bcdboot T:\\Windows /s S: /f BIOS + bootsect /nt60 S: /mbr /force";
+            session.CurrentOperation = $"A configurar arranque ({BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)})...";
+            EmitLog(session, progressCallback, $"[SIMULAÇÃO] Comando de arranque: {bootCmd}");
+            Thread.Sleep(500);
+
+            session.PercentComplete = 100;
+            session.EstimatedTimeRemaining = TimeSpan.Zero;
             session.Status = "Completed";
-            session.CurrentOperation = "Intelligent cloning completed successfully! (Saved 60GB of unallocated space)";
+            session.CurrentOperation = $"Simulação concluída ({BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)} | Auto-ajuste: {(options.ResizePartitions ? "Sim" : "Não")})!";
             progressCallback(session);
         }
 
         // Custom volume bitmap parsing structure for reference/native invocation
-        private bool GetVolumeBitmap(IntPtr hVolume, out byte[] bitmapBuffer)
+        private bool GetVolumeBitmap(IntPtr hVolume, out byte[]? bitmapBuffer)
         {
             bitmapBuffer = null;
             uint bytesReturned;
-            
+
             var input = new DiskWin32.STARTING_LCN_INPUT_BUFFER { StartingLcn = 0 };
-            int bufferSize = 1024 * 1024; // 1MB buffer for bitmap
+            int bufferSize = 1024 * 1024;
             IntPtr outputPtr = Marshal.AllocHGlobal(bufferSize);
 
             try

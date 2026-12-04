@@ -202,67 +202,94 @@
                 </Grid.RowDefinitions>
                 <TextBlock Grid.Row="0" Text="Confirme a operação de clonagem e configure as opções técnicas:" Foreground="{DynamicResource TextPrimary}" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,15" />
                 
-                <StackPanel Grid.Row="1">
-                    <!-- Disk mapping summary -->
-                    <Border Style="{DynamicResource GlassCard}" Padding="15" Margin="0,0,0,20" Background="#10000000">
+                <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
+                    <StackPanel>
+                        <!-- Disk mapping summary -->
+                        <Border Style="{DynamicResource GlassCard}" Padding="15" Margin="0,0,0,15" Background="#10000000">
+                            <Grid>
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+                                
+                                <StackPanel Grid.Column="0" HorizontalAlignment="Center">
+                                    <TextBlock Text="ORIGEM" Foreground="{DynamicResource TextSecondary}" FontSize="10" FontWeight="Bold" />
+                                    <TextBlock Text="{Binding SelectedSourceDisk.Model, FallbackValue='SSD Origem'}" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" Margin="0,5" />
+                                    <TextBlock Text="{Binding SelectedSourceDisk.TotalSizeGB, StringFormat='{}{0:F1} GB', FallbackValue='512.0 GB'}" Foreground="{DynamicResource TextSecondary}" FontSize="12" />
+                                </StackPanel>
+
+                                <TextBlock Grid.Column="1" Text="➔" FontSize="28" Foreground="{DynamicResource PrimaryAccent}" VerticalAlignment="Center" />
+
+                                <StackPanel Grid.Column="2" HorizontalAlignment="Center">
+                                    <TextBlock Text="DESTINO" Foreground="{DynamicResource TextSecondary}" FontSize="10" FontWeight="Bold" />
+                                    <TextBlock Text="{Binding SelectedDestinationDisk.Model, FallbackValue='SSD Destino'}" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" Margin="0,5" />
+                                    <TextBlock Text="{Binding SelectedDestinationDisk.TotalSizeGB, StringFormat='{}{0:F1} GB', FallbackValue='1000.0 GB'}" Foreground="{DynamicResource TextSecondary}" FontSize="12" />
+                                </StackPanel>
+                            </Grid>
+                        </Border>
+
+                        <!-- Configurations -->
                         <Grid>
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
                                 <ColumnDefinition Width="*" />
                             </Grid.ColumnDefinitions>
-                            
-                            <StackPanel Grid.Column="0" HorizontalAlignment="Center">
-                                <TextBlock Text="ORIGEM" Foreground="{DynamicResource TextSecondary}" FontSize="10" FontWeight="Bold" />
-                                <TextBlock Text="{Binding SelectedSourceDisk.Model, FallbackValue='SSD Origem'}" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" Margin="0,5" />
-                                <TextBlock Text="{Binding SelectedSourceDisk.TotalSizeGB, StringFormat='{}{0:F1} GB', FallbackValue='120 GB'}" Foreground="{DynamicResource TextSecondary}" FontSize="12" />
+
+                            <!-- Left options column -->
+                            <StackPanel Grid.Column="0" Margin="0,0,12,0">
+                                <TextBlock Text="Modo de Cópia" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" Margin="0,0,0,8" />
+                                <RadioButton GroupName="CopyModeGroup" Content="Clonagem Inteligente (Recomendado)" IsChecked="{Binding IsIntelligent}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,6" ToolTip="Copia apenas os dados utilizados e ajusta partições e arranque automaticamente." />
+                                <RadioButton GroupName="CopyModeGroup" Content="Clonagem Setor a Setor" IsChecked="{Binding IsSectorBySector}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,12" ToolTip="Copia cada setor individualmente e expande a partição no final se o auto-ajuste estiver ativo." />
+
+                                <!-- Auto-Resize Section -->
+                                <Border BorderBrush="#3000BFFF" BorderThickness="1" Background="#1200BFFF" CornerRadius="6" Padding="10" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="Auto-Ajuste de Tamanho do Disco" Foreground="{DynamicResource InfoColor}" FontSize="12" FontWeight="Bold" Margin="0,0,0,6" />
+                                        <CheckBox Content="Ajustar automaticamente partições ao tamanho do disco de destino" IsChecked="{Binding ResizePartitions}" Foreground="{DynamicResource TextPrimary}" FontWeight="SemiBold" Margin="0,0,0,4"
+                                                  ToolTip="Exemplo: ao clonar de 512 GB para 1 TB, a partição é expandida automaticamente para aproveitar todo o novo espaço." />
+                                        <TextBlock Text="{Binding ResizePreviewText}" Foreground="{DynamicResource TextSecondary}" FontSize="10" TextWrapping="Wrap" Margin="20,2,0,0" />
+                                    </StackPanel>
+                                </Border>
+
+                                <TextBlock Text="Otimizações de Hardware" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" Margin="0,0,0,8" />
+                                <CheckBox Content="Alinhamento automático 4K (Melhora SSDs)" IsChecked="{Binding Align4K}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,6" />
+                                <CheckBox Content="Utilizar VSS (Clonagem Online sem reiniciar)" IsChecked="{Binding UseVss}" Foreground="{DynamicResource TextPrimary}" />
                             </StackPanel>
 
-                            <TextBlock Grid.Column="1" Text="➔" FontSize="28" Foreground="{DynamicResource PrimaryAccent}" VerticalAlignment="Center" />
+                            <!-- Right options column -->
+                            <StackPanel Grid.Column="1" Margin="12,0,0,0">
+                                <!-- Windows Boot Mode (UEFI vs CSM) -->
+                                <Border BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" Background="#0C000000" CornerRadius="6" Padding="10" Margin="0,0,0,12">
+                                    <StackPanel>
+                                        <TextBlock Text="Modo de Arranque do Clone (Boot Windows)" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" Margin="0,0,0,4" />
+                                        <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                            <TextBlock Text="Boot atual do Windows: " Foreground="{DynamicResource TextSecondary}" FontSize="10" />
+                                            <TextBlock Text="{Binding DetectedBootModeText}" Foreground="{DynamicResource InfoColor}" FontSize="10" FontWeight="Bold" />
+                                        </StackPanel>
+                                        <RadioButton GroupName="BootModeGroup" Content="Automático — Seguir o boot atual do Windows (Recomendado)" IsChecked="{Binding IsBootModeAuto}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,5"
+                                                     ToolTip="Se o Windows arranca em CSM faz o clone em CSM (MBR); se arranca em UEFI faz o clone em UEFI (GPT)." />
+                                        <RadioButton GroupName="BootModeGroup" Content="UEFI (GPT + Partição EFI)" IsChecked="{Binding IsBootModeUefi}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,5" />
+                                        <RadioButton GroupName="BootModeGroup" Content="CSM / Legacy BIOS (MBR + Partição Ativa)" IsChecked="{Binding IsBootModeCsm}" Foreground="{DynamicResource TextPrimary}" />
+                                    </StackPanel>
+                                </Border>
 
-                            <StackPanel Grid.Column="2" HorizontalAlignment="Center">
-                                <TextBlock Text="DESTINO" Foreground="{DynamicResource TextSecondary}" FontSize="10" FontWeight="Bold" />
-                                <TextBlock Text="{Binding SelectedDestinationDisk.Model, FallbackValue='SSD Destino'}" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" Margin="0,5" />
-                                <TextBlock Text="{Binding SelectedDestinationDisk.TotalSizeGB, StringFormat='{}{0:F1} GB', FallbackValue='240 GB'}" Foreground="{DynamicResource TextSecondary}" FontSize="12" />
+                                <TextBlock Text="Segurança e Verificação" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" Margin="0,0,0,8" />
+                                <CheckBox Content="Verificação de integridade (SHA-256)" IsChecked="{Binding VerifyIntegrity}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,12" />
+
+                                <!-- Safety switch -->
+                                <Border BorderBrush="{DynamicResource PrimaryAccent}" BorderThickness="1" Background="#20FF8C00" CornerRadius="8" Padding="12">
+                                    <StackPanel>
+                                        <TextBlock Text="ATENÇÃO: MODO SIMULAÇÃO" Foreground="{DynamicResource PrimaryAccent}" FontSize="12" FontWeight="Bold" Margin="0,0,0,4" />
+                                        <TextBlock Text="A gravação real nos setores de destino está desativada por motivos de segurança. Desmarque abaixo para executar uma clonagem real." 
+                                                   Foreground="{DynamicResource TextSecondary}" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,8" />
+                                        <CheckBox Content="Executar apenas Simulação de Segurança" IsChecked="{Binding IsSimulation}" Foreground="{DynamicResource TextPrimary}" FontWeight="SemiBold" />
+                                    </StackPanel>
+                                </Border>
                             </StackPanel>
                         </Grid>
-                    </Border>
-
-                    <!-- Configurations -->
-                    <Grid>
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="*" />
-                        </Grid.ColumnDefinitions>
-
-                        <!-- Left options column -->
-                        <StackPanel Grid.Column="0" Margin="0,0,10,0">
-                            <TextBlock Text="Modo de Cópia" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" Margin="0,0,0,10" />
-                            <RadioButton Content="Clonagem Inteligente (Recomendado)" IsChecked="{Binding IsIntelligent}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,8" ToolTip="Copia apenas os setores utilizados pelo sistema de ficheiros para poupar tempo." />
-                            <RadioButton Content="Clonagem Setor a Setor" IsChecked="{Binding IsSectorBySector}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,15" ToolTip="Copia cada setor individualmente, incluindo setores vazios." />
-
-                            <TextBlock Text="Otimizações de Hardware" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" Margin="0,10,0,10" />
-                            <CheckBox Content="Alinhamento automático 4K (Melhora SSDs)" IsChecked="{Binding Align4K}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,8" />
-                            <CheckBox Content="Utilizar VSS (Clonagem Online sem reiniciar)" IsChecked="{Binding UseVss}" Foreground="{DynamicResource TextPrimary}" />
-                        </StackPanel>
-
-                        <!-- Right options column -->
-                        <StackPanel Grid.Column="1" Margin="10,0,0,0">
-                            <TextBlock Text="Segurança e Verificação" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" Margin="0,0,0,10" />
-                            <CheckBox Content="Verificação de integridade (SHA-256)" IsChecked="{Binding VerifyIntegrity}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,25" />
-
-                            <!-- Safety switch -->
-                            <Border BorderBrush="{DynamicResource PrimaryAccent}" BorderThickness="1" Background="#20FF8C00" CornerRadius="8" Padding="15">
-                                <StackPanel>
-                                    <TextBlock Text="ATENÇÃO: MODO SIMULAÇÃO" Foreground="{DynamicResource PrimaryAccent}" FontSize="12" FontWeight="Bold" Margin="0,0,0,5" />
-                                    <TextBlock Text="A gravação real nos setores de destino está desativada por motivos de segurança. Desmarque abaixo para executar uma clonagem real." 
-                                               Foreground="{DynamicResource TextSecondary}" FontSize="10" TextWrapping="Wrap" Margin="0,0,0,10" />
-                                    <CheckBox Content="Executar apenas Simulação de Segurança" IsChecked="{Binding IsSimulation}" Foreground="{DynamicResource TextPrimary}" FontWeight="SemiBold" />
-                                </StackPanel>
-                            </Border>
-                        </StackPanel>
-                    </Grid>
-                </StackPanel>
+                    </StackPanel>
+                </ScrollViewer>
             </Grid>
 
             <!-- STEP 4: Live Cloning Progress -->
@@ -329,8 +356,8 @@
                     <!-- Bytes Copied -->
                     <Border Grid.Column="3" Style="{DynamicResource GlassCard}" Padding="10">
                         <StackPanel HorizontalAlignment="Center">
-                            <TextBlock Text="COPADO / TOTAL" Foreground="{DynamicResource TextSecondary}" FontSize="9" FontWeight="Bold" />
-                            <TextBlock Text="42.8 GB / 120 GB" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" Margin="0,6" />
+                            <TextBlock Text="COPIADO / TOTAL" Foreground="{DynamicResource TextSecondary}" FontSize="9" FontWeight="Bold" />
+                            <TextBlock Text="{Binding CopiedSummaryText, FallbackValue='0.0 GB / 0.0 GB'}" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" Margin="0,6" />
                         </StackPanel>
                     </Border>
                 </Grid>
