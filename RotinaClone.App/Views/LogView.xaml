@@ -12,22 +12,28 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Grid Grid.Row="0" Margin="0,0,0,15">
-            <TextBlock Text="Logs Operacionais de Rotina Clone" Foreground="{DynamicResource TextPrimary}" FontSize="14" FontWeight="Bold" VerticalAlignment="Center" />
+        <Grid Grid.Row="0" Margin="0,0,0,12">
+            <TextBlock Text="Logs Operacionais de Rotina Clone" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" VerticalAlignment="Center" />
             
             <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
-                <Button Content="Atualizar Logs" Width="120" Command="{Binding RefreshCommand}" Margin="0,0,8,0" />
-                <Button Content="Limpar Histórico" Background="{DynamicResource ErrorColor}" BorderBrush="{DynamicResource ErrorColor}" Width="120" Command="{Binding ClearLogsCommand}" />
+                <Button Content="Atualizar Logs" Width="130" Command="{Binding RefreshCommand}" Margin="0,0,8,0" />
+                <Button Content="Limpar Histórico" Background="{DynamicResource ErrorColor}" BorderBrush="{DynamicResource ErrorColor}" Width="135" Command="{Binding ClearLogsCommand}" />
             </StackPanel>
         </Grid>
 
         <!-- Log Textbox Console Container -->
-        <Border Grid.Row="1" Style="{DynamicResource GlassCard}" Padding="15" Background="#15000000">
-            <TextBox Text="{Binding LogContent}" FontFamily="Consolas" FontSize="11" 
-                     Foreground="{DynamicResource PrimaryAccent}" Background="Transparent" BorderThickness="0" 
+        <Border Grid.Row="1" Style="{DynamicResource GlassCard}" Padding="15" Background="#25000000">
+            <TextBox Text="{Binding LogContent}" FontFamily="Consolas" FontSize="13" 
+                     Foreground="#FFFFFF" Background="Transparent" BorderThickness="0" 
+                     TextWrapping="Wrap"
                      IsReadOnly="True" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextChanged="TextBox_TextChanged" />
         </Border>
+
+        <TextBlock Grid.Row="2" Text="{Binding LogFilePath, StringFormat='Ficheiro de log: {0}'}"
+                   Foreground="{DynamicResource TextSecondary}" FontSize="10.5" Margin="2,8,0,0"
+                   TextTrimming="CharacterEllipsis" />
     </Grid>
 </UserControl>

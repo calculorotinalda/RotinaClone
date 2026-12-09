@@ -623,6 +623,7 @@ namespace RotinaClone.App.ViewModels
 
         private void AppendLog(string log)
         {
+            LogHelper.AppendLog($"[WinPE] {log}");
             App.Current?.Dispatcher?.Invoke(() =>
             {
                 BuildLogs += $"{log}\n";
@@ -1000,10 +1001,23 @@ namespace RotinaClone.App.ViewModels
 
         private void CopyAppFiles(string srcDir, string destDir)
         {
+            Directory.CreateDirectory(destDir);
+
+            string? currentExe = Environment.ProcessPath;
+            bool isSingleFile = !string.IsNullOrEmpty(currentExe) &&
+                                File.Exists(currentExe) &&
+                                !File.Exists(Path.Combine(srcDir, "RotinaClone.dll"));
+
+            if (isSingleFile && !string.IsNullOrEmpty(currentExe))
+            {
+                // Single-file portable mode: copy ONLY the running executable (never unrelated files from Desktop/Downloads)
+                string targetExe = Path.Combine(destDir, Path.GetFileName(currentExe));
+                File.Copy(currentExe, targetExe, true);
+                return;
+            }
+
             var dir = new DirectoryInfo(srcDir);
             if (!dir.Exists) return;
-
-            Directory.CreateDirectory(destDir);
 
             foreach (var file in dir.GetFiles())
             {
@@ -1058,6 +1072,12 @@ namespace RotinaClone.App.ViewModels
             bool ok7 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{default}} systemroot \\windows");
             bool ok8 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{default}} winpe yes");
             bool ok9 = await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{default}} detecthal yes");
+
+            // Force UEFI GOP / Legacy VESA to negotiate the monitor's native highest resolution
+            // (fixes Ventoy leaving WinPE locked at 1024x768 or 800x600 on boot)
+            await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{bootmgr}} highestmode yes");
+            await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{default}} highestmode yes");
+            await RunProcessAsync("bcdedit.exe", $"/store \"{bcdPath}\" /set {{default}} graphicsmodedisabled no");
 
             if (ok1 && ok2 && ok3 && ok4 && ok5 && ok6 && ok7 && ok8 && ok9)
             {

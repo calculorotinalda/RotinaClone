@@ -1,6 +1,4 @@
 using System;
-using System.IO;
-using System.Text;
 using System.Windows.Input;
 using RotinaClone.App.Helpers;
 
@@ -9,11 +7,18 @@ namespace RotinaClone.App.ViewModels
     public class LogViewModel : ViewModelBase
     {
         private string _logContent = string.Empty;
+        private string _logFilePath = LogHelper.LogFilePath;
 
         public string LogContent
         {
             get => _logContent;
             set => SetProperty(ref _logContent, value);
+        }
+
+        public string LogFilePath
+        {
+            get => _logFilePath;
+            set => SetProperty(ref _logFilePath, value);
         }
 
         public ICommand RefreshCommand { get; }
@@ -23,30 +28,37 @@ namespace RotinaClone.App.ViewModels
         {
             RefreshCommand = new RelayCommand(LoadLogs);
             ClearLogsCommand = new RelayCommand(ClearLogs);
-            
+
+            LogHelper.LogAdded += OnLogAdded;
             LoadLogs();
         }
 
-        private void LoadLogs()
+        private void OnLogAdded(string entry)
         {
-            try
+            App.Current?.Dispatcher?.BeginInvoke(new Action(() =>
             {
-                string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RotinaClone", "logs");
-                string logFile = Path.Combine(folder, "log.txt");
-
-                if (File.Exists(logFile))
+                if (string.IsNullOrEmpty(LogContent) ||
+                    LogContent == "Nenhum registo de log encontrado." ||
+                    LogContent == "Registos limpos.")
                 {
-                    // Open with FileShare.ReadWrite to avoid locking collisions with active Serilog log writers
-                    using (var fs = new FileStream(logFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
-                    using (var reader = new StreamReader(fs, Encoding.UTF8))
-                    {
-                        LogContent = reader.ReadToEnd();
-                    }
+                    LogContent = entry;
                 }
                 else
                 {
-                    LogContent = "Nenhum registo de log encontrado.";
+                    LogContent += entry;
                 }
+            }));
+        }
+
+        public void LoadLogs()
+        {
+            try
+            {
+                LogFilePath = LogHelper.LogFilePath;
+                string content = LogHelper.ReadAllLogs();
+                LogContent = string.IsNullOrWhiteSpace(content)
+                    ? "Nenhum registo de log encontrado."
+                    : content;
             }
             catch (Exception ex)
             {
@@ -58,14 +70,7 @@ namespace RotinaClone.App.ViewModels
         {
             try
             {
-                string folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RotinaClone", "logs");
-                string logFile = Path.Combine(folder, "log.txt");
-
-                if (File.Exists(logFile))
-                {
-                    File.WriteAllText(logFile, string.Empty);
-                }
-                
+                LogHelper.ClearLogs();
                 LogContent = "Registos limpos.";
             }
             catch (Exception ex)

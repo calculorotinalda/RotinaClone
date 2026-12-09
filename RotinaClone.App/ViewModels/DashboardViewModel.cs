@@ -162,10 +162,12 @@ namespace RotinaClone.App.ViewModels
                     AvailableSpaceGB = totalFree;
                     TotalSpaceGB = totalSize;
                 });
+
+                LogHelper.AppendLog($"[DASHBOARD] {rawDisks.Count} disco(s) físico(s) detetado(s) | Arranque: {BootTitle} ({BootType})");
             }
-            catch (Exception)
+            catch (Exception ex)
             {
-                // Catch any UI dispatcher locks or WMI errors
+                LogHelper.AppendLog($"[ERROR] Falha ao atualizar Painel Principal: {ex.Message}");
             }
             finally
             {

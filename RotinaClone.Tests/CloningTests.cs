@@ -3,6 +3,7 @@ using Xunit;
 using RotinaClone.Application.Cloning;
 using RotinaClone.Domain.Models;
 using RotinaClone.Infrastructure.Native;
+using RotinaClone.Infrastructure.Services;
 
 namespace RotinaClone.Tests
 {
@@ -201,6 +202,57 @@ namespace RotinaClone.Tests
             Assert.Equal(BootMode.Csm, BootEnvironmentHelper.ResolveBootMode(BootMode.Csm));
             var autoResolved = BootEnvironmentHelper.ResolveBootMode(BootMode.Auto);
             Assert.True(autoResolved == BootMode.Uefi || autoResolved == BootMode.Csm);
+        }
+
+        [Fact]
+        public void TestProgressEstimator_CountsDownSmoothlyAndParsesRobocopyBytes()
+        {
+            Assert.Equal(1048576L, CloneProgressEstimator.TryParseRobocopyFileBytes("     1048576\tC:\\Windows\\System32\\kernel32.dll"));
+            Assert.Equal(0L, CloneProgressEstimator.TryParseRobocopyFileBytes("   Some status line without size"));
+
+            var estimator = new CloneProgressEstimator();
+            long total = 100L * 1024 * 1024; // 100 MB
+
+            // 10 MB copied in 1s -> ~9s remaining
+            estimator.Update(10L * 1024 * 1024, total, 1.0);
+            Assert.True(estimator.HasEstimate);
+            double etaAt1s = estimator.EstimatedTimeRemaining.TotalSeconds;
+            Assert.InRange(etaAt1s, 7.0, 11.0);
+
+            // Pause in disk flush for 2 seconds -> must count DOWN smoothly, never freeze or jump UP
+            estimator.Update(10L * 1024 * 1024, total, 3.0);
+            double etaAt3s = estimator.EstimatedTimeRemaining.TotalSeconds;
+            Assert.True(etaAt3s < etaAt1s);
+
+            // Completed -> ETA must be 0
+            estimator.Update(total, total, 10.0);
+            Assert.Equal(TimeSpan.Zero, estimator.EstimatedTimeRemaining);
+        }
+
+        [Fact]
+        public void TestSmtpValidationAndSecretProtection()
+        {
+            // Missing username & password must fail validation
+            var incomplete = new SmtpSettings
+            {
+                IsEnabled = true,
+                Server = "smtp.gmail.com",
+                Port = 587,
+                UseSsl = true,
+                ToEmail = "alerts@example.com"
+            };
+            Assert.False(string.IsNullOrEmpty(EmailNotificationService.ValidateSettings(incomplete)));
+
+            // Complete SMTP config passes validation
+            incomplete.Username = "sender@example.com";
+            incomplete.Password = "S3cretP@ss!";
+            Assert.Equal(string.Empty, EmailNotificationService.ValidateSettings(incomplete));
+            Assert.Equal("sender@example.com", incomplete.EffectiveFromEmail);
+
+            // DPAPI protection roundtrip
+            string protectedVal = EmailNotificationService.ProtectSecret("S3cretP@ss!");
+            Assert.NotEqual("S3cretP@ss!", protectedVal);
+            Assert.Equal("S3cretP@ss!", EmailNotificationService.UnprotectSecret(protectedVal));
         }
     }
 }

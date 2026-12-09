@@ -171,9 +171,11 @@ namespace RotinaClone.Application.Cloning
                 }
 
                 // Step 2: Copy files for each partition using Robocopy
-                long totalUsedBytes = Math.Max(1, plan.DataPartitions.Sum(p => Math.Max(1, p.Source.UsedSizeBytes)));
+                long totalUsedBytes = Math.Max(1, plan.DataPartitions.Sum(p => Math.Max(1, GetAdjustedCopySizeBytes(p.Source))));
                 session.TotalBytesToCopy = totalUsedBytes;
                 long cumulativeCopiedBeforePartition = 0;
+                var estimator = new CloneProgressEstimator();
+                var copyStopwatch = Stopwatch.StartNew();
 
                 for (int i = 0; i < plan.DataPartitions.Count; i++)
                 {
@@ -181,12 +183,27 @@ namespace RotinaClone.Application.Cloning
                     var targetPart = plan.DataPartitions[i];
                     string srcDrive = targetPart.Source.DriveLetter.TrimEnd('\\');
                     string dstDrive = targetPart.AssignedTempLetter + ":";
+                    long partExpectedBytes = Math.Max(1, GetAdjustedCopySizeBytes(targetPart.Source));
+
+                    long initialDestUsedBytes = 0;
+                    try
+                    {
+                        var initInfo = new DriveInfo(dstDrive);
+                        if (initInfo.IsReady)
+                        {
+                            initialDestUsedBytes = Math.Max(0, initInfo.TotalSize - initInfo.AvailableFreeSpace);
+                        }
+                    }
+                    catch { }
+
+                    long robocopyTrackedBytes = 0;
 
                     session.CurrentOperation = $"A copiar partição {i + 1}/{plan.DataPartitions.Count}: {srcDrive} -> {dstDrive}...";
                     EmitLog(session, progressCallback, $"A executar Robocopy de {srcDrive}\\ para {dstDrive}\\ (Label: {(string.IsNullOrEmpty(targetPart.CleanLabel) ? "Disco Local" : targetPart.CleanLabel)})...");
 
+                    // /BYTES /NC /NDL /NJH /NJS /NP outputs "<bytes> <path>" per file so we track exact copied bytes live
                     // /XJ prevents infinite recursion on Windows junctions; skip transient paging/hibernation files
-                    string robocopyArgs = $"\"{srcDrive}\\\\\" \"{dstDrive}\\\\\" /E /COPY:DAT /XJ /R:2 /W:3 /MT:16 /XD \"System Volume Information\" \"$RECYCLE.BIN\" /XF pagefile.sys hiberfil.sys swapfile.sys /NP";
+                    string robocopyArgs = $"\"{srcDrive}\\\\\" \"{dstDrive}\\\\\" /E /COPY:DAT /XJ /R:2 /W:3 /MT:16 /XD \"System Volume Information\" \"$RECYCLE.BIN\" /XF pagefile.sys hiberfil.sys swapfile.sys /BYTES /NC /NDL /NJH /NJS /NP";
 
                     var copyCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
                     var monitorTask = Task.Run(async () =>
@@ -195,27 +212,35 @@ namespace RotinaClone.Application.Cloning
                         {
                             try
                             {
+                                long driveDeltaBytes = 0;
                                 var dstInfo = new DriveInfo(dstDrive);
                                 if (dstInfo.IsReady)
                                 {
-                                    long partCopied = Math.Max(0, dstInfo.TotalSize - dstInfo.AvailableFreeSpace);
-                                    long totalCopied = Math.Min(totalUsedBytes, cumulativeCopiedBeforePartition + partCopied);
-
-                                    session.BytesCopied = totalCopied;
-                                    session.ElapsedTime = stopwatch.Elapsed;
-                                    int pct = (int)Math.Min(95, (double)totalCopied / totalUsedBytes * 95.0);
-                                    session.PercentComplete = pct;
-
-                                    double secs = stopwatch.Elapsed.TotalSeconds;
-                                    if (secs > 0.5 && totalCopied > 0)
-                                    {
-                                        session.CurrentSpeedBytesPerSecond = totalCopied / secs;
-                                        long remaining = Math.Max(0, totalUsedBytes - totalCopied);
-                                        session.EstimatedTimeRemaining = TimeSpan.FromSeconds(remaining / Math.Max(1.0, session.CurrentSpeedBytesPerSecond));
-                                    }
-
-                                    progressCallback(session);
+                                    long currentUsed = Math.Max(0, dstInfo.TotalSize - dstInfo.AvailableFreeSpace);
+                                    driveDeltaBytes = Math.Max(0, currentUsed - initialDestUsedBytes);
                                 }
+
+                                long roboBytes = Interlocked.Read(ref robocopyTrackedBytes);
+                                long partCopied = Math.Max(roboBytes, driveDeltaBytes);
+                                long totalCopied = cumulativeCopiedBeforePartition + partCopied;
+
+                                // If actual copied data slightly exceeds initial estimate, adapt totalBytes upwards smoothly
+                                if (totalCopied > totalUsedBytes)
+                                {
+                                    totalUsedBytes = totalCopied;
+                                    session.TotalBytesToCopy = totalUsedBytes;
+                                }
+
+                                session.BytesCopied = totalCopied;
+                                session.ElapsedTime = stopwatch.Elapsed;
+                                int pct = (int)Math.Min(95, (double)totalCopied / Math.Max(1, totalUsedBytes) * 95.0);
+                                session.PercentComplete = pct;
+
+                                estimator.Update(totalCopied, totalUsedBytes, copyStopwatch.Elapsed.TotalSeconds);
+                                session.CurrentSpeedBytesPerSecond = estimator.CurrentSpeedBytesPerSecond;
+                                session.EstimatedTimeRemaining = estimator.EstimatedTimeRemaining;
+
+                                progressCallback(session);
                             }
                             catch { }
 
@@ -223,7 +248,18 @@ namespace RotinaClone.Application.Cloning
                         }
                     }, copyCts.Token);
 
-                    var roboResult = await PowerShellRunner.RunCommandAsync("robocopy.exe", robocopyArgs, 7200000);
+                    var roboResult = await PowerShellRunner.RunCommandAsync(
+                        "robocopy.exe",
+                        robocopyArgs,
+                        7200000,
+                        line =>
+                        {
+                            long fileBytes = CloneProgressEstimator.TryParseRobocopyFileBytes(line);
+                            if (fileBytes > 0)
+                            {
+                                Interlocked.Add(ref robocopyTrackedBytes, fileBytes);
+                            }
+                        });
                     copyCts.Cancel();
                     try { await monitorTask; } catch { }
 
@@ -237,7 +273,7 @@ namespace RotinaClone.Application.Cloning
                         EmitLog(session, progressCallback, $"Cópia de {srcDrive} -> {dstDrive} concluída (código Robocopy: {roboResult.ExitCode}).");
                     }
 
-                    cumulativeCopiedBeforePartition += Math.Max(1, targetPart.Source.UsedSizeBytes);
+                    cumulativeCopiedBeforePartition += Math.Max(partExpectedBytes, Interlocked.Read(ref robocopyTrackedBytes));
                 }
 
                 // Step 3: Configure Windows Bootloader (UEFI or CSM)
@@ -281,6 +317,29 @@ namespace RotinaClone.Application.Cloning
                 EmitLog(session, progressCallback, $"[ERROR] Falha na clonagem: {ex.Message}");
                 return false;
             }
+        }
+
+        private static long GetAdjustedCopySizeBytes(SourcePartitionSpec spec)
+        {
+            long size = Math.Max(1, spec.UsedSizeBytes);
+            if (string.IsNullOrWhiteSpace(spec.DriveLetter)) return size;
+
+            string root = spec.DriveLetter.TrimEnd('\\') + "\\";
+            string[] excludedRootFiles = { "pagefile.sys", "hiberfil.sys", "swapfile.sys" };
+            foreach (var f in excludedRootFiles)
+            {
+                try
+                {
+                    var fi = new FileInfo(Path.Combine(root, f));
+                    if (fi.Exists)
+                    {
+                        size -= fi.Length;
+                    }
+                }
+                catch { }
+            }
+
+            return Math.Max(1, size);
         }
 
         private List<SourcePartitionSpec> QuerySourcePartitions(int sourceDiskIndex)

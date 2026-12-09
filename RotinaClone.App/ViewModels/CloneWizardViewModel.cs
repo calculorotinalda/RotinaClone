@@ -15,6 +15,7 @@ namespace RotinaClone.App.ViewModels
     {
         private readonly IDiskService _diskService;
         private readonly ICloningEngine _cloningEngine;
+        private readonly IEmailNotificationService? _emailService;
         private CancellationTokenSource? _cts;
         private readonly Action<string> _reportError;
 
@@ -163,10 +164,15 @@ namespace RotinaClone.App.ViewModels
 
         public Action<double, double>? OnSpeedUpdated { get; set; } // Event hooks for real-time speed chart
 
-        public CloneWizardViewModel(IDiskService diskService, ICloningEngine cloningEngine, Action<string> reportError)
+        public CloneWizardViewModel(
+            IDiskService diskService,
+            ICloningEngine cloningEngine,
+            Action<string> reportError,
+            IEmailNotificationService? emailService = null)
         {
             _diskService = diskService;
             _cloningEngine = cloningEngine;
+            _emailService = emailService;
             _reportError = reportError;
 
             NextCommand = new RelayCommand(NextStep);
@@ -268,6 +274,10 @@ namespace RotinaClone.App.ViewModels
             CurrentStep = 4; // Move to progress screen
             IsCloningRunning = true;
             IsCloningComplete = false;
+            ProgressPercent = 0;
+            SpeedText = "0.0 MB/s";
+            ElapsedTimeText = "00:00:00";
+            RemainingTimeText = "A calcular...";
             CopiedSummaryText = "0.0 GB / 0.0 GB";
 
             string bootModeLabel = SelectedBootMode switch
@@ -283,6 +293,8 @@ namespace RotinaClone.App.ViewModels
             OperationLogs += $"[INFO] Modo de Arranque: {bootModeLabel}\n";
             OperationLogs += $"[INFO] Auto-ajuste de tamanho do disco: {(ResizePartitions ? "ATIVADO" : "DESATIVADO")}\n";
             OperationLogs += $"[INFO] Modo Simulação: {IsSimulation}\n";
+
+            LogHelper.AppendLog($"[CLONE] Sessão iniciada | Origem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model}) -> Destino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model}) | Boot: {bootModeLabel} | Auto-ajuste: {ResizePartitions} | Simulação: {IsSimulation}");
 
             _cts = new CancellationTokenSource();
 
@@ -304,28 +316,51 @@ namespace RotinaClone.App.ViewModels
             {
                 await _cloningEngine.StartCloneAsync(options, (session) =>
                 {
+                    int pct = session.PercentComplete;
+                    string status = session.Status;
+                    string op = session.CurrentOperation;
+                    double speedMb = session.CurrentSpeedMB;
+                    TimeSpan elapsed = session.ElapsedTime;
+                    TimeSpan remaining = session.EstimatedTimeRemaining;
+                    long bytesCopied = session.BytesCopied;
+                    long totalBytes = session.TotalBytesToCopy;
+                    string logMsg = session.LogMessage;
+
                     App.Current?.Dispatcher?.Invoke(() =>
                     {
-                        ProgressPercent = session.PercentComplete;
-                        StatusText = session.Status;
-                        CurrentOperationText = session.CurrentOperation;
-                        SpeedText = $"{session.CurrentSpeedMB:F1} MB/s";
-                        ElapsedTimeText = session.ElapsedTime.ToString(@"hh\:mm\:ss");
-                        RemainingTimeText = session.EstimatedTimeRemaining.ToString(@"hh\:mm\:ss");
+                        ProgressPercent = pct;
+                        StatusText = status;
+                        CurrentOperationText = op;
+                        SpeedText = $"{speedMb:F1} MB/s";
+                        ElapsedTimeText = FormatDuration(elapsed);
 
-                        double copiedGb = session.BytesCopied / (1024.0 * 1024.0 * 1024.0);
-                        double totalGb = session.TotalBytesToCopy / (1024.0 * 1024.0 * 1024.0);
+                        if (status == "Completed")
+                        {
+                            RemainingTimeText = "00:00:00";
+                        }
+                        else if (bytesCopied <= 0 || speedMb <= 0.01)
+                        {
+                            RemainingTimeText = "A calcular...";
+                        }
+                        else
+                        {
+                            RemainingTimeText = FormatDuration(remaining);
+                        }
+
+                        double copiedGb = bytesCopied / (1024.0 * 1024.0 * 1024.0);
+                        double totalGb = totalBytes / (1024.0 * 1024.0 * 1024.0);
                         CopiedSummaryText = $"{copiedGb:F1} GB / {totalGb:F1} GB";
 
-                        if (!string.IsNullOrEmpty(session.LogMessage))
+                        if (!string.IsNullOrEmpty(logMsg))
                         {
-                            OperationLogs += $"[LOG] {session.LogMessage}\n";
+                            OperationLogs += $"[LOG] {logMsg}\n";
+                            LogHelper.AppendLog($"[CLONE] {logMsg}");
                         }
 
                         // Trigger visual chart update if hooks exist
-                        if (session.Status == "Running")
+                        if (status == "Running" && speedMb > 0)
                         {
-                            OnSpeedUpdated?.Invoke(session.CurrentSpeedMB, session.CurrentSpeedMB * 0.95);
+                            OnSpeedUpdated?.Invoke(speedMb, speedMb * 0.95);
                         }
                     });
                 }, _cts.Token);
@@ -336,6 +371,18 @@ namespace RotinaClone.App.ViewModels
                     IsCloningComplete = true;
                     OperationLogs += $"[SUCCESS] Operação finalizada com estado: {StatusText}\n";
                 });
+                LogHelper.AppendLog($"[CLONE] Operação finalizada com estado: {StatusText} | {CurrentOperationText}");
+
+                if (_emailService != null)
+                {
+                    var mailRes = await _emailService.SendNotificationIfEnabledAsync(
+                        $"[Rotina Clone] Clonagem finalizada ({StatusText})",
+                        $"Estado: {StatusText}\r\nOrigem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model})\r\nDestino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model})\r\nModo de Arranque: {bootModeLabel}\r\nAuto-ajuste: {(ResizePartitions ? "Sim" : "Não")}\r\nTempo decorrido: {ElapsedTimeText}\r\nDetalhes: {CurrentOperationText}");
+                    if (mailRes.Success)
+                    {
+                        LogHelper.AppendLog($"[SMTP] {mailRes.Message}");
+                    }
+                }
             }
             catch (OperationCanceledException)
             {
@@ -346,6 +393,7 @@ namespace RotinaClone.App.ViewModels
                     IsCloningRunning = false;
                     OperationLogs += "[WARNING] Operação cancelada pelo utilizador.\n";
                 });
+                LogHelper.AppendLog("[CLONE] [WARNING] Operação cancelada pelo utilizador.");
             }
             catch (Exception ex)
             {
@@ -356,7 +404,22 @@ namespace RotinaClone.App.ViewModels
                     IsCloningRunning = false;
                     OperationLogs += $"[ERROR] Erro na clonagem: {ex.Message}\n";
                 });
+                LogHelper.AppendLog($"[CLONE] [ERROR] Erro na clonagem: {ex.Message}");
+
+                if (_emailService != null)
+                {
+                    await _emailService.SendNotificationIfEnabledAsync(
+                        "[Rotina Clone] ERRO na Clonagem de Disco",
+                        $"A clonagem falhou.\r\nOrigem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model})\r\nDestino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model})\r\nErro: {ex.Message}");
+                }
             }
+        }
+
+        private static string FormatDuration(TimeSpan ts)
+        {
+            if (ts < TimeSpan.Zero) ts = TimeSpan.Zero;
+            int totalHours = (int)ts.TotalHours;
+            return $"{totalHours:D2}:{ts.Minutes:D2}:{ts.Seconds:D2}";
         }
 
         private void CancelCloning()

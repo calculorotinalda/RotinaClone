@@ -69,7 +69,7 @@
                 </Grid.ColumnDefinitions>
 
                 <!-- Step 1 Title -->
-                <TextBlock Grid.Column="0" Text="1. Disco de Origem" HorizontalAlignment="Center" FontSize="12" FontWeight="Bold">
+                <TextBlock Grid.Column="0" Text="1. Disco de Origem" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16" FontWeight="Bold">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
@@ -81,10 +81,10 @@
                         </Style>
                     </TextBlock.Style>
                 </TextBlock>
-                <TextBlock Grid.Column="1" Text="➔" Foreground="{DynamicResource TextSecondary}" />
+                <TextBlock Grid.Column="1" Text="➔" FontSize="16" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" />
 
                 <!-- Step 2 Title -->
-                <TextBlock Grid.Column="2" Text="2. Disco de Destino" HorizontalAlignment="Center" FontSize="12" FontWeight="Bold">
+                <TextBlock Grid.Column="2" Text="2. Disco de Destino" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16" FontWeight="Bold">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
@@ -96,10 +96,10 @@
                         </Style>
                     </TextBlock.Style>
                 </TextBlock>
-                <TextBlock Grid.Column="3" Text="➔" Foreground="{DynamicResource TextSecondary}" />
+                <TextBlock Grid.Column="3" Text="➔" FontSize="16" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" />
 
                 <!-- Step 3 Title -->
-                <TextBlock Grid.Column="4" Text="3. Parâmetros" HorizontalAlignment="Center" FontSize="12" FontWeight="Bold">
+                <TextBlock Grid.Column="4" Text="3. Parâmetros" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16" FontWeight="Bold">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
@@ -111,10 +111,10 @@
                         </Style>
                     </TextBlock.Style>
                 </TextBlock>
-                <TextBlock Grid.Column="5" Text="➔" Foreground="{DynamicResource TextSecondary}" />
+                <TextBlock Grid.Column="5" Text="➔" FontSize="16" VerticalAlignment="Center" Foreground="{DynamicResource TextSecondary}" />
 
                 <!-- Step 4 Title -->
-                <TextBlock Grid.Column="6" Text="4. Clonagem" HorizontalAlignment="Center" FontSize="12" FontWeight="Bold">
+                <TextBlock Grid.Column="6" Text="4. Clonagem" HorizontalAlignment="Center" VerticalAlignment="Center" FontSize="16" FontWeight="Bold">
                     <TextBlock.Style>
                         <Style TargetType="TextBlock">
                             <Setter Property="Foreground" Value="{DynamicResource TextSecondary}" />
@@ -335,29 +335,29 @@
                     <!-- Speed -->
                     <Border Grid.Column="0" Style="{DynamicResource GlassCard}" Margin="0,0,8,0" Padding="10">
                         <StackPanel HorizontalAlignment="Center">
-                            <TextBlock Text="VELOCIDADE" Foreground="{DynamicResource TextSecondary}" FontSize="9" FontWeight="Bold" />
-                            <TextBlock Text="{Binding SpeedText, FallbackValue='145.2 MB/s'}" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" Margin="0,4" />
+                            <TextBlock Text="VELOCIDADE" Foreground="{DynamicResource TextSecondary}" FontSize="10.5" FontWeight="Bold" HorizontalAlignment="Center" />
+                            <TextBlock Text="{Binding SpeedText, FallbackValue='145.2 MB/s'}" Foreground="{DynamicResource TextPrimary}" FontSize="17" FontWeight="Bold" Margin="0,4" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Border>
                     <!-- Elapsed Time -->
                     <Border Grid.Column="1" Style="{DynamicResource GlassCard}" Margin="0,0,8,0" Padding="10">
                         <StackPanel HorizontalAlignment="Center">
-                            <TextBlock Text="TEMPO DECORRIDO" Foreground="{DynamicResource TextSecondary}" FontSize="9" FontWeight="Bold" />
-                            <TextBlock Text="{Binding ElapsedTimeText, FallbackValue='00:04:12'}" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" Margin="0,4" />
+                            <TextBlock Text="TEMPO DECORRIDO" Foreground="{DynamicResource TextSecondary}" FontSize="10.5" FontWeight="Bold" HorizontalAlignment="Center" />
+                            <TextBlock Text="{Binding ElapsedTimeText, FallbackValue='00:04:12'}" Foreground="{DynamicResource TextPrimary}" FontSize="17" FontWeight="Bold" Margin="0,4" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Border>
                     <!-- Remaining Time -->
                     <Border Grid.Column="2" Style="{DynamicResource GlassCard}" Margin="0,0,8,0" Padding="10">
                         <StackPanel HorizontalAlignment="Center">
-                            <TextBlock Text="RESTANTE ESTIMADO" Foreground="{DynamicResource TextSecondary}" FontSize="9" FontWeight="Bold" />
-                            <TextBlock Text="{Binding RemainingTimeText, FallbackValue='00:08:45'}" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" Margin="0,4" />
+                            <TextBlock Text="RESTANTE ESTIMADO" Foreground="{DynamicResource TextSecondary}" FontSize="10.5" FontWeight="Bold" HorizontalAlignment="Center" />
+                            <TextBlock Text="{Binding RemainingTimeText, FallbackValue='A calcular...'}" Foreground="{DynamicResource TextPrimary}" FontSize="17" FontWeight="Bold" Margin="0,4" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Border>
                     <!-- Bytes Copied -->
                     <Border Grid.Column="3" Style="{DynamicResource GlassCard}" Padding="10">
                         <StackPanel HorizontalAlignment="Center">
-                            <TextBlock Text="COPIADO / TOTAL" Foreground="{DynamicResource TextSecondary}" FontSize="9" FontWeight="Bold" />
-                            <TextBlock Text="{Binding CopiedSummaryText, FallbackValue='0.0 GB / 0.0 GB'}" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" Margin="0,6" />
+                            <TextBlock Text="COPIADO / TOTAL" Foreground="{DynamicResource TextSecondary}" FontSize="10.5" FontWeight="Bold" HorizontalAlignment="Center" />
+                            <TextBlock Text="{Binding CopiedSummaryText, FallbackValue='0.0 GB / 0.0 GB'}" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" Margin="0,5" HorizontalAlignment="Center" />
                         </StackPanel>
                     </Border>
                 </Grid>
@@ -365,19 +365,20 @@
                 <!-- Speed chart + logs -->
                 <Grid Grid.Row="3">
                     <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="380" />
-                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="40*" MinWidth="320" />
+                        <ColumnDefinition Width="60*" />
                     </Grid.ColumnDefinitions>
                     
                     <!-- Performance Speed Graph -->
                     <Border Grid.Column="0" Style="{DynamicResource GlassCard}" Padding="10" Margin="0,0,10,0">
-                        <components:DiskChart x:Name="CloningSpeedChart" Height="140" />
+                        <components:DiskChart x:Name="CloningSpeedChart" MinHeight="180" VerticalAlignment="Stretch" />
                     </Border>
 
                     <!-- Real-time logs console -->
-                    <Border Grid.Column="1" Style="{DynamicResource GlassCard}" Padding="10" Background="#20000000">
-                        <TextBox Text="{Binding OperationLogs}" FontFamily="Consolas" FontSize="9.5" 
-                                 Foreground="#A0FF8C00" Background="Transparent" BorderThickness="0" 
+                    <Border Grid.Column="1" Style="{DynamicResource GlassCard}" Padding="12" Background="#25000000">
+                        <TextBox Text="{Binding OperationLogs}" FontFamily="Consolas" FontSize="13.5" 
+                                 Foreground="#FFFFFF" Background="Transparent" BorderThickness="0" 
+                                 TextWrapping="Wrap"
                                  IsReadOnly="True" VerticalScrollBarVisibility="Auto" TextChanged="TextBox_TextChanged" />
                     </Border>
                 </Grid>

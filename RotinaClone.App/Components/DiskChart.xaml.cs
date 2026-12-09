@@ -17,8 +17,8 @@ namespace RotinaClone.App.Components
         public DiskChart()
         {
             InitializeComponent();
-            SizeChanged += (s, e) => DrawChart();
-            
+            PlotArea.SizeChanged += (s, e) => DrawChart();
+
             // Seed chart with empty data points for start
             for (int i = 0; i < MaxPoints; i++)
             {
@@ -45,8 +45,8 @@ namespace RotinaClone.App.Components
 
         private void DrawChart()
         {
-            double width = ActualWidth;
-            double height = ActualHeight;
+            double width = PlotArea.ActualWidth;
+            double height = PlotArea.ActualHeight;
 
             if (width <= 0 || height <= 0) return;
 
@@ -74,20 +74,23 @@ namespace RotinaClone.App.Components
                     Y1 = y,
                     X2 = width,
                     Y2 = y,
-                    Stroke = new SolidColorBrush(Color.FromArgb(15, 255, 255, 255)),
+                    Stroke = new SolidColorBrush(Color.FromArgb(30, 255, 255, 255)),
                     StrokeThickness = 1
                 };
                 ChartGridCanvas.Children.Add(line);
 
-                // Add text indicator for speed
+                // Crisp white larger speed indicator
                 double speedVal = _maxSpeed - ((_maxSpeed / (linesCount + 1)) * i);
                 var text = new TextBlock
                 {
                     Text = $"{speedVal:F0} MB/s",
-                    Foreground = new SolidColorBrush(Color.FromArgb(80, 160, 178, 198)),
-                    FontSize = 8,
-                    Margin = new Thickness(width - 45, y - 12, 0, 0)
+                    Foreground = Brushes.White,
+                    Opacity = 0.9,
+                    FontSize = 11.5,
+                    FontWeight = FontWeights.SemiBold
                 };
+                Canvas.SetRight(text, 4);
+                Canvas.SetTop(text, System.Math.Max(0, y - 16));
                 ChartGridCanvas.Children.Add(text);
             }
         }
@@ -100,9 +103,8 @@ namespace RotinaClone.App.Components
             for (int i = 0; i < values.Count; i++)
             {
                 double x = i * xStep;
-                // In WPF, 0,0 is top-left, so we subtract scaled height from bottom
-                double y = height - (values[i] / _maxSpeed * (height * 0.8)); // Limit to 80% height for padding
-                points.Add(new Point(x, y));
+                double y = height - (values[i] / _maxSpeed * (height * 0.85));
+                points.Add(new Point(x, System.Math.Clamp(y, 2, height)));
             }
 
             return points;
@@ -112,10 +114,9 @@ namespace RotinaClone.App.Components
         {
             if (points == null || points.Count == 0) return;
 
-            // Generate Line Geometry
             var lineGeom = new PathGeometry();
             var lineFig = new PathFigure { StartPoint = points[0] };
-            
+
             for (int i = 1; i < points.Count; i++)
             {
                 lineFig.Segments.Add(new LineSegment(points[i], true));
@@ -123,7 +124,6 @@ namespace RotinaClone.App.Components
             lineGeom.Figures.Add(lineFig);
             linePath.Data = lineGeom;
 
-            // Generate Area Geometry (closes the shape at the bottom of the canvas)
             var areaGeom = new PathGeometry();
             var areaFig = new PathFigure { StartPoint = points[0] };
 
@@ -131,10 +131,8 @@ namespace RotinaClone.App.Components
             {
                 areaFig.Segments.Add(new LineSegment(points[i], true));
             }
-            
-            // Connect to bottom right
+
             areaFig.Segments.Add(new LineSegment(new Point(points[points.Count - 1].X, height), false));
-            // Connect to bottom left
             areaFig.Segments.Add(new LineSegment(new Point(points[0].X, height), false));
             areaFig.IsClosed = true;
 

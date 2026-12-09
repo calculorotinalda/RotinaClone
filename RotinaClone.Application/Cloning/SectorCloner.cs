@@ -72,8 +72,8 @@ namespace RotinaClone.Application.Cloning
                         long totalBytesCopied = 0;
 
                         var stopwatch = Stopwatch.StartNew();
-                        var speedTimer = Stopwatch.StartNew();
-                        long speedBytes = 0;
+                        var uiTimer = Stopwatch.StartNew();
+                        var estimator = new CloneProgressEstimator();
 
                         while (totalBytesCopied < sourceBytes)
                         {
@@ -85,29 +85,22 @@ namespace RotinaClone.Application.Cloning
 
                             fsDest.Write(buffer, 0, bytesRead);
                             totalBytesCopied += bytesRead;
-                            speedBytes += bytesRead;
 
-                            if (speedTimer.ElapsedMilliseconds >= 1000)
+                            if (uiTimer.ElapsedMilliseconds >= 500 || totalBytesCopied >= sourceBytes)
                             {
-                                session.CurrentSpeedBytesPerSecond = (double)speedBytes / (speedTimer.ElapsedMilliseconds / 1000.0);
-                                speedBytes = 0;
-                                speedTimer.Restart();
+                                uiTimer.Restart();
+                                estimator.Update(totalBytesCopied, sourceBytes, stopwatch.Elapsed.TotalSeconds);
+                                session.CurrentSpeedBytesPerSecond = estimator.CurrentSpeedBytesPerSecond;
+                                session.EstimatedTimeRemaining = estimator.EstimatedTimeRemaining;
 
-                                if (session.CurrentSpeedBytesPerSecond > 0)
-                                {
-                                    long remaining = sourceBytes - totalBytesCopied;
-                                    double secsRemaining = remaining / session.CurrentSpeedBytesPerSecond;
-                                    session.EstimatedTimeRemaining = TimeSpan.FromSeconds(secsRemaining);
-                                }
+                                session.BytesCopied = totalBytesCopied;
+                                int maxPct = (options.ResizePartitions && destBytes > sourceBytes) ? 95 : 100;
+                                session.PercentComplete = (int)Math.Min(maxPct, (double)totalBytesCopied / sourceBytes * maxPct);
+                                session.ElapsedTime = stopwatch.Elapsed;
+                                session.CurrentOperation = $"A copiar bloco: {totalBytesCopied / (1024 * 1024)} MB / {sourceBytes / (1024 * 1024)} MB";
+
+                                progressCallback(session);
                             }
-
-                            session.BytesCopied = totalBytesCopied;
-                            int maxPct = (options.ResizePartitions && destBytes > sourceBytes) ? 95 : 100;
-                            session.PercentComplete = (int)Math.Min(maxPct, (double)totalBytesCopied / sourceBytes * maxPct);
-                            session.ElapsedTime = stopwatch.Elapsed;
-                            session.CurrentOperation = $"A copiar bloco: {totalBytesCopied / (1024 * 1024)} MB / {sourceBytes / (1024 * 1024)} MB";
-
-                            progressCallback(session);
                         }
 
                         fsDest.Flush();

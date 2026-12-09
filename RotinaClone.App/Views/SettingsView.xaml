@@ -5,8 +5,12 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
              xmlns:vms="clr-namespace:RotinaClone.App.ViewModels"
              mc:Ignorable="d" 
-             d:DesignHeight="600" d:DesignWidth="800"
+             d:DesignHeight="650" d:DesignWidth="800"
              d:DataContext="{d:DesignInstance Type=vms:SettingsViewModel}">
+
+    <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
+    </UserControl.Resources>
 
     <Grid>
         <Grid.RowDefinitions>
@@ -14,10 +18,10 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <TextBlock Grid.Row="0" Text="Definições Gerais de Rotina Clone" Foreground="{DynamicResource TextPrimary}" FontSize="14" FontWeight="Bold" Margin="0,0,0,15" />
+        <TextBlock Grid.Row="0" Text="Definições Gerais de Rotina Clone" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" Margin="0,0,0,15" />
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <StackPanel Width="550" HorizontalAlignment="Left">
+            <StackPanel Width="620" HorizontalAlignment="Left" Margin="0,0,0,15">
                 <!-- Appearance Theme Settings -->
                 <Border Style="{DynamicResource GlassCard}" Padding="15" Margin="0,0,0,15">
                     <Grid>
@@ -26,8 +30,8 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <TextBlock Text="Tema Escuro Premium (Dark Mode)" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" />
-                            <TextBlock Text="Alternar entre o design escuro e o claro." Foreground="{DynamicResource TextSecondary}" FontSize="10" />
+                            <TextBlock Text="Tema Escuro Premium (Dark Mode)" Foreground="{DynamicResource TextPrimary}" FontSize="12.5" FontWeight="Bold" />
+                            <TextBlock Text="Alternar entre o design escuro e o claro." Foreground="{DynamicResource TextSecondary}" FontSize="10.5" />
                         </StackPanel>
                         <ToggleButton Grid.Column="1" Width="50" Height="24" IsChecked="{Binding IsDarkMode}" Cursor="Hand">
                             <ToggleButton.Template>
@@ -55,8 +59,8 @@
                             <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
                         <StackPanel Grid.Column="0">
-                            <TextBlock Text="Simulação de Segurança" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" />
-                            <TextBlock Text="Impede a gravação real de setores para proteção contra formatações indesejadas." Foreground="{DynamicResource TextSecondary}" FontSize="10" TextWrapping="Wrap" />
+                            <TextBlock Text="Simulação de Segurança" Foreground="{DynamicResource TextPrimary}" FontSize="12.5" FontWeight="Bold" />
+                            <TextBlock Text="Impede a gravação real de setores para proteção contra formatações indesejadas." Foreground="{DynamicResource TextSecondary}" FontSize="10.5" TextWrapping="Wrap" />
                         </StackPanel>
                         <ToggleButton Grid.Column="1" Width="50" Height="24" IsChecked="{Binding IsSimulationMode}" Cursor="Hand">
                             <ToggleButton.Template>
@@ -76,7 +80,7 @@
                     </Grid>
                 </Border>
 
-                <!-- Email Notifications Settings -->
+                <!-- Email Notifications Settings (Complete SMTP Config) -->
                 <Border Style="{DynamicResource GlassCard}" Padding="15">
                     <StackPanel>
                         <Grid Margin="0,0,0,15">
@@ -85,8 +89,8 @@
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
-                                <TextBlock Text="Notificações por E-mail" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" />
-                                <TextBlock Text="Receber relatórios automáticos de conclusão ou falhas no e-mail corporativo." Foreground="{DynamicResource TextSecondary}" FontSize="10" />
+                                <TextBlock Text="Notificações por E-mail (SMTP)" Foreground="{DynamicResource TextPrimary}" FontSize="12.5" FontWeight="Bold" />
+                                <TextBlock Text="Receber relatórios automáticos de conclusão ou falhas por e-mail." Foreground="{DynamicResource TextSecondary}" FontSize="10.5" />
                             </StackPanel>
                             <ToggleButton Grid.Column="1" Width="50" Height="24" IsChecked="{Binding IsEmailEnabled}" Cursor="Hand">
                                 <ToggleButton.Template>
@@ -106,11 +110,121 @@
                         </Grid>
 
                         <StackPanel IsEnabled="{Binding IsEmailEnabled}">
-                            <TextBlock Text="Servidor SMTP:" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
-                            <TextBox Text="{Binding SmtpServer}" Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}" Foreground="{DynamicResource TextPrimary}" Padding="6" Margin="0,0,0,12" />
+                            <!-- Row 1: SMTP Server + Port -->
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="3*" />
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="1*" />
+                                </Grid.ColumnDefinitions>
 
-                            <TextBlock Text="E-mail de Destino:" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
-                            <TextBox Text="{Binding SmtpEmail}" Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}" Foreground="{DynamicResource TextPrimary}" Padding="6" />
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Servidor SMTP:" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                    <TextBox Text="{Binding SmtpServer, UpdateSourceTrigger=PropertyChanged}"
+                                             Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                             Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                             Padding="7,6" ToolTip="Exemplo: smtp.gmail.com, smtp.office365.com ou mail.seudominio.com" />
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="Porta SMTP:" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                    <TextBox Text="{Binding SmtpPort, UpdateSourceTrigger=LostFocus}"
+                                             Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                             Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                             Padding="7,6" ToolTip="Portas comuns: 587 (STARTTLS), 465 (SSL) ou 25" />
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- Row 2: SMTP User + Password -->
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="Utilizador SMTP (User):" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                    <TextBox Text="{Binding SmtpUsername, UpdateSourceTrigger=PropertyChanged}"
+                                             Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                             Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                             Padding="7,6" ToolTip="Conta/e-mail usada para autenticar no servidor SMTP" />
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="2">
+                                    <Grid Margin="0,0,0,4">
+                                        <TextBlock Text="Palavra-passe SMTP (Password):" Foreground="{DynamicResource TextSecondary}" FontSize="11" VerticalAlignment="Center" />
+                                        <CheckBox Content="Mostrar" IsChecked="{Binding ShowSmtpPassword}" HorizontalAlignment="Right"
+                                                  Foreground="{DynamicResource TextSecondary}" FontSize="10" VerticalAlignment="Center" />
+                                    </Grid>
+                                    <!-- Masked PasswordBox when ShowSmtpPassword is false -->
+                                    <PasswordBox x:Name="SmtpPasswordBox"
+                                                 PasswordChanged="SmtpPasswordBox_PasswordChanged"
+                                                 Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                                 Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                                 Padding="7,6">
+                                        <PasswordBox.Style>
+                                            <Style TargetType="PasswordBox">
+                                                <Setter Property="Visibility" Value="Visible" />
+                                                <Style.Triggers>
+                                                    <DataTrigger Binding="{Binding ShowSmtpPassword}" Value="True">
+                                                        <Setter Property="Visibility" Value="Collapsed" />
+                                                    </DataTrigger>
+                                                </Style.Triggers>
+                                            </Style>
+                                        </PasswordBox.Style>
+                                    </PasswordBox>
+                                    <!-- Plain TextBox when ShowSmtpPassword is true -->
+                                    <TextBox Text="{Binding SmtpPassword, UpdateSourceTrigger=PropertyChanged}"
+                                             Visibility="{Binding ShowSmtpPassword, Converter={StaticResource BoolToVis}}"
+                                             Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                             Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                             Padding="7,6" />
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- Row 3: Sender From + Destination To -->
+                            <Grid Margin="0,0,0,10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="12" />
+                                    <ColumnDefinition Width="*" />
+                                </Grid.ColumnDefinitions>
+
+                                <StackPanel Grid.Column="0">
+                                    <TextBlock Text="E-mail de Remetente (Opcional):" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                    <TextBox Text="{Binding SmtpFromEmail, UpdateSourceTrigger=PropertyChanged}"
+                                             Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                             Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                             Padding="7,6" ToolTip="Se ficar vazio, será utilizado automaticamente o Utilizador SMTP." />
+                                </StackPanel>
+
+                                <StackPanel Grid.Column="2">
+                                    <TextBlock Text="E-mail de Destino:" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                    <TextBox Text="{Binding SmtpEmail, UpdateSourceTrigger=PropertyChanged}"
+                                             Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                             Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                             Padding="7,6" ToolTip="Endereço(s) que receberão os alertas (pode separar vários por vírgula)." />
+                                </StackPanel>
+                            </Grid>
+
+                            <!-- Row 4: SSL/TLS option -->
+                            <CheckBox Content="Usar encriptação segura SSL / TLS (Recomendado)"
+                                      IsChecked="{Binding SmtpUseSsl}"
+                                      Foreground="{DynamicResource TextPrimary}"
+                                      FontSize="11.5" Margin="0,2,0,14" />
+
+                            <!-- Row 5: Action buttons -->
+                            <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                <Button Content="Guardar SMTP" Width="130" Command="{Binding SaveSmtpCommand}" Margin="0,0,10,0" />
+                                <Button Content="Enviar E-mail de Teste" Style="{StaticResource AccentButton}" Width="170" Command="{Binding TestEmailCommand}" />
+                            </StackPanel>
+
+                            <!-- Status feedback -->
+                            <TextBlock Text="{Binding SmtpStatusMessage}"
+                                       Foreground="{DynamicResource InfoColor}"
+                                       FontSize="11.5" FontWeight="SemiBold"
+                                       TextWrapping="Wrap" Margin="0,4,0,0" />
                         </StackPanel>
                     </StackPanel>
                 </Border>

@@ -1,6 +1,4 @@
 using System;
-using System.IO;
-using System.Text;
 using System.Windows.Input;
 using RotinaClone.Domain.Interfaces;
 using RotinaClone.App.Helpers;
@@ -42,74 +40,34 @@ namespace RotinaClone.App.ViewModels
             // Core Services Initialization
             IDiskService diskService = new WindowsDiskService();
             ISettingsRepository settingsRepo = new SettingsRepository();
+            IEmailNotificationService emailService = new EmailNotificationService(settingsRepo);
             ICloningEngine cloningEngine = new CloningEngine();
             IBackupService backupService = new BackupService();
 
-            // Ensure log file exists at startup
-            EnsureLogFile();
+            // Always log application startup so Logs de Sistema immediately shows active session details
+            string envTag = ResolutionHelper.IsWinPeEnvironment() ? "WinPE" : "Windows";
+            string bootMode = diskService.IsUefiBoot() ? "UEFI (GPT)" : "CSM / Legacy BIOS (MBR)";
+            LogHelper.AppendLog($"[INFO] Rotina Clone Enterprise Edition v1.1.0 iniciado | Ambiente: {envTag} | SO: {diskService.GetOperatingSystemName()} | Arranque: {bootMode}");
 
             // Error reporter lambda to update status message and log
             Action<string> reportError = msg =>
             {
                 StatusMessage = msg;
-                AppendLog($"[ERROR] {DateTime.Now:yyyy-MM-dd HH:mm:ss} {msg}");
+                LogHelper.AppendLog($"[ERROR] {msg}");
             };
 
-            // ViewModel Instantiation with error reporting
-            DashboardVM = new DashboardViewModel(diskService);
-            CloneWizardVM = new CloneWizardViewModel(diskService, cloningEngine, reportError);
-            BackupManagerVM = new BackupManagerViewModel(settingsRepo, backupService, reportError);
-            WinPeCreatorVM = new WinPeCreatorViewModel(diskService, reportError);
-            SettingsVM = new SettingsViewModel(settingsRepo);
+            // ViewModel Instantiation
             LogVM = new LogViewModel();
+            DashboardVM = new DashboardViewModel(diskService);
+            CloneWizardVM = new CloneWizardViewModel(diskService, cloningEngine, reportError, emailService);
+            BackupManagerVM = new BackupManagerViewModel(settingsRepo, backupService, reportError, emailService);
+            WinPeCreatorVM = new WinPeCreatorViewModel(diskService, reportError);
+            SettingsVM = new SettingsViewModel(settingsRepo, emailService);
 
             // Set default landing page
             _currentViewModel = DashboardVM;
 
             NavigateCommand = new RelayCommand<string>(Navigate);
-        }
-
-        private void EnsureLogFile()
-        {
-            try
-            {
-                // Primary log location (local app data)
-                var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RotinaClone", "logs");
-                Directory.CreateDirectory(folder);
-                var logFile = Path.Combine(folder, "log.txt");
-                if (!File.Exists(logFile))
-                {
-                    using (var fs = new FileStream(logFile, FileMode.CreateNew, FileAccess.Write, FileShare.ReadWrite))
-                    using (var writer = new StreamWriter(fs, Encoding.UTF8))
-                    {
-                        writer.WriteLine($"[INFO] Application started at {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
-                    }
-                }
-            }
-            catch
-            {
-                // Silently ignore any failures
-            }
-        }
-
-        private void AppendLog(string message)
-        {
-            try
-            {
-                // Primary log (local app data)
-                var folder = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "RotinaClone", "logs");
-                Directory.CreateDirectory(folder);
-                var logFile = Path.Combine(folder, "log.txt");
-                using (var fs = new FileStream(logFile, FileMode.Append, FileAccess.Write, FileShare.ReadWrite))
-                using (var writer = new StreamWriter(fs, Encoding.UTF8))
-                {
-                    writer.WriteLine(message);
-                }
-            }
-            catch
-            {
-                // Swallow logging errors
-            }
         }
 
         private void Navigate(string destination)
@@ -134,6 +92,7 @@ namespace RotinaClone.App.ViewModels
                     CurrentViewModel = SettingsVM;
                     break;
                 case "Logs":
+                    LogVM.LoadLogs();
                     CurrentViewModel = LogVM;
                     break;
             }

@@ -14,6 +14,7 @@ namespace RotinaClone.App.ViewModels
     {
         private readonly ISettingsRepository _settingsRepo;
         private readonly IBackupService _backupService;
+        private readonly IEmailNotificationService? _emailService;
         private readonly SchedulerService _schedulerService;
         private CancellationTokenSource? _cts;
         private readonly Action<string> _reportError;
@@ -55,10 +56,15 @@ namespace RotinaClone.App.ViewModels
         public ICommand DeleteJobCommand { get; }
         public ICommand CancelBackupCommand { get; }
 
-        public BackupManagerViewModel(ISettingsRepository settingsRepo, IBackupService backupService, Action<string> reportError)
+        public BackupManagerViewModel(
+            ISettingsRepository settingsRepo,
+            IBackupService backupService,
+            Action<string> reportError,
+            IEmailNotificationService? emailService = null)
         {
             _settingsRepo = settingsRepo;
             _backupService = backupService;
+            _emailService = emailService;
             _schedulerService = new SchedulerService();
             _reportError = reportError;
 
@@ -122,6 +128,8 @@ namespace RotinaClone.App.ViewModels
             CurrentOpText = "A inicializar cópia de segurança...";
             _cts = new CancellationTokenSource();
 
+            LogHelper.AppendLog($"[BACKUP] Iniciando trabalho '{SelectedJob.Name}' ({SelectedJob.Type}): {SelectedJob.SourcePath} -> {SelectedJob.DestinationPath}");
+
             try
             {
                 await _backupService.RunBackupAsync(SelectedJob, (session) =>
@@ -137,10 +145,27 @@ namespace RotinaClone.App.ViewModels
                 // Update database last run time
                 SelectedJob.LastRun = DateTime.Now;
                 await _settingsRepo.SaveBackupJobAsync(SelectedJob);
+                LogHelper.AppendLog($"[BACKUP] Trabalho '{SelectedJob.Name}' concluído com sucesso.");
+
+                if (_emailService != null)
+                {
+                    var mailRes = await _emailService.SendNotificationIfEnabledAsync(
+                        $"[Rotina Clone] Cópia de Segurança concluída: {SelectedJob.Name}",
+                        $"Trabalho: {SelectedJob.Name} ({SelectedJob.Type})\r\nOrigem: {SelectedJob.SourcePath}\r\nDestino: {SelectedJob.DestinationPath}\r\nData/Hora: {DateTime.Now:yyyy-MM-dd HH:mm:ss}\r\nEstado: Concluído com sucesso.");
+                    if (mailRes.Success) LogHelper.AppendLog($"[SMTP] {mailRes.Message}");
+                }
             }
             catch (Exception ex)
             {
                 App.Current?.Dispatcher?.Invoke(() => CurrentOpText = $"Erro: {ex.Message}");
+                LogHelper.AppendLog($"[BACKUP] [ERROR] Falha no trabalho '{SelectedJob.Name}': {ex.Message}");
+
+                if (_emailService != null)
+                {
+                    await _emailService.SendNotificationIfEnabledAsync(
+                        $"[Rotina Clone] ERRO na Cópia de Segurança: {SelectedJob.Name}",
+                        $"Trabalho: {SelectedJob.Name}\r\nErro: {ex.Message}\r\nData/Hora: {DateTime.Now:yyyy-MM-dd HH:mm:ss}");
+                }
             }
             finally
             {

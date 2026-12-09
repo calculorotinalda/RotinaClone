@@ -10,14 +10,11 @@ namespace RotinaClone.App
             try
             {
                 string systemDir = Environment.SystemDirectory;
-                if (!string.IsNullOrEmpty(systemDir) && string.Equals(System.IO.Path.GetPathRoot(systemDir), @"X:\", StringComparison.OrdinalIgnoreCase))
+                if (ResolutionHelper.IsWinPeEnvironment())
                 {
                     System.Windows.Media.RenderOptions.ProcessRenderMode = System.Windows.Interop.RenderMode.SoftwareOnly;
 
-                    // Set optimal screen resolution under WinPE
-                    ResolutionHelper.SetOptimalResolution();
-
-                    // Run wpeinit.exe to ensure storage drivers and WMI are initialized in WinPE
+                    // 1. Run wpeinit.exe FIRST so PnP, storage, and display drivers initialize in WinPE
                     try
                     {
                         string wpeinitPath = System.IO.Path.Combine(systemDir, "wpeinit.exe");
@@ -35,10 +32,13 @@ namespace RotinaClone.App
                     }
                     catch (Exception ex)
                     {
-                        LogHelper.AppendLog($"[WARNING] Falha ao executar wpeinit.exe em segundo plano: {ex.Message}");
+                        LogHelper.AppendLog($"[WARNING] Falha ao executar wpeinit.exe: {ex.Message}");
                     }
 
-                    // Run diskpart to online and rescan storage disks (SATA, NVMe, USB)
+                    // 2. Now adjust screen resolution to the monitor's native/highest supported mode
+                    ResolutionHelper.SetOptimalResolution();
+
+                    // 3. Run diskpart to online and rescan storage disks (SATA, NVMe, USB)
                     try
                     {
                         string diskpartPath = System.IO.Path.Combine(systemDir, "diskpart.exe");

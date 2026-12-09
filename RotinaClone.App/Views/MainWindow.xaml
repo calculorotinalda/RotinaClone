@@ -36,7 +36,10 @@
         </DataTemplate>
     </Window.Resources>
 
-    <Border Background="{DynamicResource WindowBackgroundGradient}" CornerRadius="12" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1.5">
+    <Border x:Name="RootContainer" Background="{DynamicResource WindowBackgroundGradient}" CornerRadius="12" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1.5">
+        <Border.LayoutTransform>
+            <ScaleTransform x:Name="RootScaleTransform" ScaleX="1" ScaleY="1" />
+        </Border.LayoutTransform>
         <Grid>
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="240" />
