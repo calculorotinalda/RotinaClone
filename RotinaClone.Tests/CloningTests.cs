@@ -258,20 +258,33 @@ namespace RotinaClone.Tests
             var directSend = new SmtpSettings
             {
                 IsEnabled = true,
-                Server = "calculorotina-com.mail.protection.outlook.com",
+                AuthMode = SmtpSettings.AuthModeNone,
+                Server = EmailNotificationService.BuildDirectSendHostFromEmail("pedro@calculorotina.com"),
                 Port = 25,
                 UseSsl = true,
                 RequiresAuth = false,
                 FromEmail = "pedro@calculorotina.com",
                 ToEmail = "pedro@calculorotina.com"
             };
+            Assert.Equal("calculorotina-com.mail.protection.outlook.com", directSend.Server);
             Assert.Equal(string.Empty, EmailNotificationService.ValidateSettings(directSend));
+
+            // Microsoft 365 OAuth2 Modern Auth validation
+            var oauth = new SmtpSettings
+            {
+                IsEnabled = true,
+                AuthMode = SmtpSettings.AuthModeOAuth2M365,
+                OAuthTenantId = "calculorotina.com",
+                OAuthClientId = "00000000-1111-2222-3333-444444444444",
+                ToEmail = "pedro@calculorotina.com"
+            };
+            Assert.Equal(string.Empty, EmailNotificationService.ValidateSettings(oauth));
 
             // Friendly M365 SMTP AUTH disabled message
             string friendly = EmailNotificationService.FormatFriendlySmtpError(
                 "5.7.57 Client not authenticated. Error: 535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled for the Tenant.",
                 "MustIssueStartTlsFirst");
-            Assert.Contains("SMTP AUTH", friendly);
+            Assert.Contains("OAuth2", friendly);
             Assert.Contains("admin.microsoft.com", friendly);
         }
     }

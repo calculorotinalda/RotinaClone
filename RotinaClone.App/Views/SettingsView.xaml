@@ -5,7 +5,7 @@
              xmlns:d="http://schemas.microsoft.com/expression/blend/2008" 
              xmlns:vms="clr-namespace:RotinaClone.App.ViewModels"
              mc:Ignorable="d" 
-             d:DesignHeight="650" d:DesignWidth="800"
+             d:DesignHeight="700" d:DesignWidth="800"
              d:DataContext="{d:DesignInstance Type=vms:SettingsViewModel}">
 
     <UserControl.Resources>
@@ -21,7 +21,7 @@
         <TextBlock Grid.Row="0" Text="Definições Gerais de Rotina Clone" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" Margin="0,0,0,15" />
 
         <ScrollViewer Grid.Row="1" VerticalScrollBarVisibility="Auto">
-            <StackPanel Width="620" HorizontalAlignment="Left" Margin="0,0,0,15">
+            <StackPanel Width="650" HorizontalAlignment="Left" Margin="0,0,0,15">
                 <!-- Appearance Theme Settings -->
                 <Border Style="{DynamicResource GlassCard}" Padding="15" Margin="0,0,0,15">
                     <Grid>
@@ -80,16 +80,16 @@
                     </Grid>
                 </Border>
 
-                <!-- Email Notifications Settings (Complete SMTP Config) -->
+                <!-- Email Notifications Settings (SMTP + Microsoft 365 OAuth2 + Direct Send) -->
                 <Border Style="{DynamicResource GlassCard}" Padding="15">
                     <StackPanel>
-                        <Grid Margin="0,0,0,15">
+                        <Grid Margin="0,0,0,14">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*" />
                                 <ColumnDefinition Width="Auto" />
                             </Grid.ColumnDefinitions>
                             <StackPanel Grid.Column="0">
-                                <TextBlock Text="Notificações por E-mail (SMTP)" Foreground="{DynamicResource TextPrimary}" FontSize="12.5" FontWeight="Bold" />
+                                <TextBlock Text="Notificações por E-mail (SMTP / Microsoft 365 OAuth2)" Foreground="{DynamicResource TextPrimary}" FontSize="12.5" FontWeight="Bold" />
                                 <TextBlock Text="Receber relatórios automáticos de conclusão ou falhas por e-mail." Foreground="{DynamicResource TextSecondary}" FontSize="10.5" />
                             </StackPanel>
                             <ToggleButton Grid.Column="1" Width="50" Height="24" IsChecked="{Binding IsEmailEnabled}" Cursor="Hand">
@@ -110,56 +110,56 @@
                         </Grid>
 
                         <StackPanel IsEnabled="{Binding IsEmailEnabled}">
-                            <!-- Row 1: SMTP Server + Port -->
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="3*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="1*" />
-                                </Grid.ColumnDefinitions>
-
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="Servidor SMTP:" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding SmtpServer, UpdateSourceTrigger=PropertyChanged}"
-                                             Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
-                                             Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
-                                             Padding="7,6" ToolTip="Exemplo: smtp.gmail.com, smtp.office365.com ou mail.seudominio.com" />
+                            <!-- Authentication Mode Selector -->
+                            <Border Background="#12000000" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,12">
+                                <StackPanel>
+                                    <TextBlock Text="Método de Autenticação / Envio:" Foreground="{DynamicResource TextPrimary}" FontSize="11.5" FontWeight="SemiBold" Margin="0,0,0,6" />
+                                    <RadioButton GroupName="EmailAuthModeGroup" Content="Microsoft 365 — OAuth2 / Autenticação Moderna (Recomendado para Office 365)" IsChecked="{Binding IsAuthModeOAuth2}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,5"
+                                                 ToolTip="Funciona mesmo com SMTP AUTH desativado no tenant e com MFA ativo (usa Microsoft Graph Mail.Send)." />
+                                    <RadioButton GroupName="EmailAuthModeGroup" Content="SMTP Tradicional — Utilizador e Palavra-passe (Porta 587 STARTTLS ou 465 SSL)" IsChecked="{Binding IsAuthModeBasic}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,5" />
+                                    <RadioButton GroupName="EmailAuthModeGroup" Content="Microsoft 365 Direct Send / SMTP Relay — Sem Autenticação (Porta 25)" IsChecked="{Binding IsAuthModeDirectSend}" Foreground="{DynamicResource TextPrimary}" />
                                 </StackPanel>
+                            </Border>
 
-                                <StackPanel Grid.Column="2">
-                                    <TextBlock Text="Porta SMTP:" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding SmtpPort, UpdateSourceTrigger=LostFocus}"
-                                             Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
-                                             Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
-                                             Padding="7,6" ToolTip="Portas comuns: 587 (STARTTLS), 465 (SSL) ou 25" />
-                                </StackPanel>
-                            </Grid>
+                            <!-- SECTION A: Microsoft 365 OAuth2 (Modern Authentication) -->
+                            <StackPanel Visibility="{Binding IsAuthModeOAuth2, Converter={StaticResource BoolToVis}}" Margin="0,0,0,10">
+                                <Border Background="#1500BFFF" BorderBrush="#3500BFFF" BorderThickness="1" CornerRadius="6" Padding="10" Margin="0,0,0,10">
+                                    <TextBlock Text="Funciona em Microsoft 365 mesmo com SMTP AUTH desativado e MFA ativo. Em portal.azure.com → Registos de Aplicações, crie uma App (redirect URI: http://localhost) com permissão Microsoft Graph 'Mail.Send' e introduza o Client ID abaixo."
+                                               Foreground="{DynamicResource TextPrimary}" FontSize="10.5" TextWrapping="Wrap" />
+                                </Border>
 
-                            <!-- Row 2: SMTP User + Password -->
-                            <Grid Margin="0,0,0,10">
-                                <Grid.ColumnDefinitions>
-                                    <ColumnDefinition Width="*" />
-                                    <ColumnDefinition Width="12" />
-                                    <ColumnDefinition Width="*" />
-                                </Grid.ColumnDefinitions>
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
 
-                                <StackPanel Grid.Column="0">
-                                    <TextBlock Text="Utilizador SMTP (User):" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
-                                    <TextBox Text="{Binding SmtpUsername, UpdateSourceTrigger=PropertyChanged}"
-                                             Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
-                                             Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
-                                             Padding="7,6" ToolTip="Conta/e-mail usada para autenticar no servidor SMTP" />
-                                </StackPanel>
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Tenant ID (ou domínio / 'organizations'):" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding OAuthTenantId, UpdateSourceTrigger=PropertyChanged}"
+                                                 Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                                 Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                                 Padding="7,6" ToolTip="Ex.: organizations, calculorotina.com ou o GUID do Tenant" />
+                                    </StackPanel>
 
-                                <StackPanel Grid.Column="2">
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Client ID (ID da Aplicação Azure):" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding OAuthClientId, UpdateSourceTrigger=PropertyChanged}"
+                                                 Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                                 Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                                 Padding="7,6" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <StackPanel Margin="0,0,0,10">
                                     <Grid Margin="0,0,0,4">
-                                        <TextBlock Text="Palavra-passe SMTP (Password):" Foreground="{DynamicResource TextSecondary}" FontSize="11" VerticalAlignment="Center" />
-                                        <CheckBox Content="Mostrar" IsChecked="{Binding ShowSmtpPassword}" HorizontalAlignment="Right"
+                                        <TextBlock Text="Client Secret (Opcional — deixe vazio para Login Interativo no Navegador):" Foreground="{DynamicResource TextSecondary}" FontSize="11" VerticalAlignment="Center" />
+                                        <CheckBox Content="Mostrar" IsChecked="{Binding ShowOAuthSecret}" HorizontalAlignment="Right"
                                                   Foreground="{DynamicResource TextSecondary}" FontSize="10" VerticalAlignment="Center" />
                                     </Grid>
-                                    <!-- Masked PasswordBox when ShowSmtpPassword is false -->
-                                    <PasswordBox x:Name="SmtpPasswordBox"
-                                                 PasswordChanged="SmtpPasswordBox_PasswordChanged"
+                                    <PasswordBox x:Name="OAuthSecretBox"
+                                                 PasswordChanged="OAuthSecretBox_PasswordChanged"
                                                  Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
                                                  Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
                                                  Padding="7,6">
@@ -167,24 +167,112 @@
                                             <Style TargetType="PasswordBox">
                                                 <Setter Property="Visibility" Value="Visible" />
                                                 <Style.Triggers>
-                                                    <DataTrigger Binding="{Binding ShowSmtpPassword}" Value="True">
+                                                    <DataTrigger Binding="{Binding ShowOAuthSecret}" Value="True">
                                                         <Setter Property="Visibility" Value="Collapsed" />
                                                     </DataTrigger>
                                                 </Style.Triggers>
                                             </Style>
                                         </PasswordBox.Style>
                                     </PasswordBox>
-                                    <!-- Plain TextBox when ShowSmtpPassword is true -->
-                                    <TextBox Text="{Binding SmtpPassword, UpdateSourceTrigger=PropertyChanged}"
-                                             Visibility="{Binding ShowSmtpPassword, Converter={StaticResource BoolToVis}}"
+                                    <TextBox Text="{Binding OAuthClientSecret, UpdateSourceTrigger=PropertyChanged}"
+                                             Visibility="{Binding ShowOAuthSecret, Converter={StaticResource BoolToVis}}"
                                              Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
                                              Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
                                              Padding="7,6" />
                                 </StackPanel>
-                            </Grid>
 
-                            <!-- Row 3: Sender From + Destination To -->
-                            <Grid Margin="0,0,0,10">
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
+                                    <Button Content="Iniciar Sessão Microsoft 365" Width="210" Command="{Binding SignInMicrosoft365Command}" Margin="0,0,10,0" />
+                                </StackPanel>
+                                <TextBlock Text="{Binding OAuthConnectionStatusText}" Foreground="{DynamicResource TextSecondary}" FontSize="10.5" TextWrapping="Wrap" />
+                            </StackPanel>
+
+                            <!-- SECTION B: Standard SMTP & Direct Send fields -->
+                            <StackPanel Visibility="{Binding IsStandardSmtpMode, Converter={StaticResource BoolToVis}}">
+                                <!-- Server + Port -->
+                                <Grid Margin="0,0,0,10">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="3*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="1*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Servidor SMTP:" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding SmtpServer, UpdateSourceTrigger=PropertyChanged}"
+                                                 Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                                 Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                                 Padding="7,6" ToolTip="Ex.: smtp.office365.com, smtp.gmail.com ou calculorotina-com.mail.protection.outlook.com" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2">
+                                        <TextBlock Text="Porta SMTP:" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding SmtpPort, UpdateSourceTrigger=LostFocus}"
+                                                 Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                                 Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                                 Padding="7,6" ToolTip="587 (STARTTLS), 465 (SSL Implícito) ou 25 (Direct Send / Relay)" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <!-- Username + Password (only when AuthModeBasic) -->
+                                <Grid Margin="0,0,0,10" Visibility="{Binding IsAuthModeBasic, Converter={StaticResource BoolToVis}}">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="12" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <StackPanel Grid.Column="0">
+                                        <TextBlock Text="Utilizador SMTP (User):" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                        <TextBox Text="{Binding SmtpUsername, UpdateSourceTrigger=PropertyChanged}"
+                                                 Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                                 Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                                 Padding="7,6" />
+                                    </StackPanel>
+
+                                    <StackPanel Grid.Column="2">
+                                        <Grid Margin="0,0,0,4">
+                                            <TextBlock Text="Palavra-passe SMTP (Password):" Foreground="{DynamicResource TextSecondary}" FontSize="11" VerticalAlignment="Center" />
+                                            <CheckBox Content="Mostrar" IsChecked="{Binding ShowSmtpPassword}" HorizontalAlignment="Right"
+                                                      Foreground="{DynamicResource TextSecondary}" FontSize="10" VerticalAlignment="Center" />
+                                        </Grid>
+                                        <PasswordBox x:Name="SmtpPasswordBox"
+                                                     PasswordChanged="SmtpPasswordBox_PasswordChanged"
+                                                     Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                                     Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                                     Padding="7,6">
+                                            <PasswordBox.Style>
+                                                <Style TargetType="PasswordBox">
+                                                    <Setter Property="Visibility" Value="Visible" />
+                                                    <Style.Triggers>
+                                                        <DataTrigger Binding="{Binding ShowSmtpPassword}" Value="True">
+                                                            <Setter Property="Visibility" Value="Collapsed" />
+                                                        </DataTrigger>
+                                                    </Style.Triggers>
+                                                </Style>
+                                            </PasswordBox.Style>
+                                        </PasswordBox>
+                                        <TextBox Text="{Binding SmtpPassword, UpdateSourceTrigger=PropertyChanged}"
+                                                 Visibility="{Binding ShowSmtpPassword, Converter={StaticResource BoolToVis}}"
+                                                 Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
+                                                 Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
+                                                 Padding="7,6" />
+                                    </StackPanel>
+                                </Grid>
+
+                                <!-- Direct Send helper button -->
+                                <StackPanel Orientation="Horizontal" Margin="0,0,0,10" Visibility="{Binding IsAuthModeDirectSend, Converter={StaticResource BoolToVis}}">
+                                    <Button Content="Auto-preencher Servidor Direct Send M365" Width="260" Command="{Binding AutoFillDirectSendCommand}" />
+                                </StackPanel>
+
+                                <CheckBox Content="Usar encriptação SSL / TLS (587 STARTTLS / 465 SSL / 25 TLS)"
+                                          IsChecked="{Binding SmtpUseSsl}"
+                                          Foreground="{DynamicResource TextPrimary}"
+                                          FontSize="11.5" Margin="0,0,0,10" />
+                            </StackPanel>
+
+                            <!-- Common Row: From + To -->
+                            <Grid Margin="0,0,0,14">
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="*" />
                                     <ColumnDefinition Width="12" />
@@ -192,39 +280,26 @@
                                 </Grid.ColumnDefinitions>
 
                                 <StackPanel Grid.Column="0">
-                                    <TextBlock Text="E-mail de Remetente (Opcional):" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                    <TextBlock Text="E-mail de Remetente (De):" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
                                     <TextBox Text="{Binding SmtpFromEmail, UpdateSourceTrigger=PropertyChanged}"
                                              Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
                                              Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
-                                             Padding="7,6" ToolTip="Se ficar vazio, será utilizado automaticamente o Utilizador SMTP." />
+                                             Padding="7,6" />
                                 </StackPanel>
 
                                 <StackPanel Grid.Column="2">
-                                    <TextBlock Text="E-mail de Destino:" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
+                                    <TextBlock Text="E-mail de Destino (Para):" Foreground="{DynamicResource TextSecondary}" FontSize="11" Margin="0,0,0,4" />
                                     <TextBox Text="{Binding SmtpEmail, UpdateSourceTrigger=PropertyChanged}"
                                              Background="#10FFFFFF" BorderBrush="{DynamicResource CardBorder}"
                                              Foreground="{DynamicResource TextPrimary}" CaretBrush="{DynamicResource TextPrimary}"
-                                             Padding="7,6" ToolTip="Endereço(s) que receberão os alertas (pode separar vários por vírgula)." />
+                                             Padding="7,6" />
                                 </StackPanel>
                             </Grid>
 
-                            <!-- Row 4: SSL/TLS & Authentication options -->
-                            <StackPanel Orientation="Horizontal" Margin="0,2,0,14">
-                                <CheckBox Content="Usar encriptação SSL / TLS (587 / 465)"
-                                          IsChecked="{Binding SmtpUseSsl}"
-                                          Foreground="{DynamicResource TextPrimary}"
-                                          FontSize="11.5" Margin="0,0,18,0" />
-                                <CheckBox Content="Requer autenticação (User / Password)"
-                                          IsChecked="{Binding SmtpRequiresAuth}"
-                                          Foreground="{DynamicResource TextPrimary}"
-                                          FontSize="11.5"
-                                          ToolTip="Desmarque apenas para servidores sem autenticação (ex.: Microsoft 365 Direct Send / Relay na porta 25)." />
-                            </StackPanel>
-
-                            <!-- Row 5: Action buttons -->
+                            <!-- Action buttons -->
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,8">
-                                <Button Content="Guardar SMTP" Width="130" Command="{Binding SaveSmtpCommand}" Margin="0,0,10,0" />
-                                <Button Content="Enviar E-mail de Teste" Style="{StaticResource AccentButton}" Width="170" Command="{Binding TestEmailCommand}" />
+                                <Button Content="Guardar Definições" Width="150" Command="{Binding SaveSmtpCommand}" Margin="0,0,10,0" />
+                                <Button Content="Enviar E-mail de Teste" Style="{StaticResource AccentButton}" Width="175" Command="{Binding TestEmailCommand}" />
                             </StackPanel>
 
                             <!-- Status feedback -->

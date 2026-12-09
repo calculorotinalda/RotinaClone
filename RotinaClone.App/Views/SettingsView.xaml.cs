@@ -7,6 +7,7 @@ namespace RotinaClone.App.Views
     public partial class SettingsView : UserControl
     {
         private bool _updatingPasswordFromVm;
+        private bool _updatingSecretFromVm;
 
         public SettingsView()
         {
@@ -19,19 +20,20 @@ namespace RotinaClone.App.Views
             if (e.OldValue is SettingsViewModel oldVm)
             {
                 oldVm.SmtpPasswordLoaded -= OnSmtpPasswordLoaded;
+                oldVm.OAuthSecretLoaded -= OnOAuthSecretLoaded;
             }
 
             if (e.NewValue is SettingsViewModel newVm)
             {
                 newVm.SmtpPasswordLoaded += OnSmtpPasswordLoaded;
+                newVm.OAuthSecretLoaded += OnOAuthSecretLoaded;
                 SyncPasswordBox(newVm.SmtpPassword);
+                SyncOAuthSecretBox(newVm.OAuthClientSecret);
             }
         }
 
-        private void OnSmtpPasswordLoaded(string password)
-        {
-            SyncPasswordBox(password);
-        }
+        private void OnSmtpPasswordLoaded(string password) => SyncPasswordBox(password);
+        private void OnOAuthSecretLoaded(string secret) => SyncOAuthSecretBox(secret);
 
         private void SyncPasswordBox(string password)
         {
@@ -49,12 +51,37 @@ namespace RotinaClone.App.Views
             }
         }
 
+        private void SyncOAuthSecretBox(string secret)
+        {
+            if (OAuthSecretBox == null) return;
+            if (OAuthSecretBox.Password == (secret ?? string.Empty)) return;
+
+            _updatingSecretFromVm = true;
+            try
+            {
+                OAuthSecretBox.Password = secret ?? string.Empty;
+            }
+            finally
+            {
+                _updatingSecretFromVm = false;
+            }
+        }
+
         private void SmtpPasswordBox_PasswordChanged(object sender, RoutedEventArgs e)
         {
             if (_updatingPasswordFromVm) return;
             if (DataContext is SettingsViewModel vm && sender is PasswordBox pb)
             {
                 vm.SmtpPassword = pb.Password;
+            }
+        }
+
+        private void OAuthSecretBox_PasswordChanged(object sender, RoutedEventArgs e)
+        {
+            if (_updatingSecretFromVm) return;
+            if (DataContext is SettingsViewModel vm && sender is PasswordBox pb)
+            {
+                vm.OAuthClientSecret = pb.Password;
             }
         }
     }
