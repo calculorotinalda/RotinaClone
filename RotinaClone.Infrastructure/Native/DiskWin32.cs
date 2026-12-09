@@ -18,7 +18,60 @@ namespace RotinaClone.Infrastructure.Native
         public const uint FSCTL_LOCK_VOLUME = 0x00090018;
         public const uint FSCTL_UNLOCK_VOLUME = 0x0009001C;
         public const uint FSCTL_DISMOUNT_VOLUME = 0x00090020;
+        public const uint FSCTL_GET_NTFS_VOLUME_DATA = 0x00090064;
         public const uint FSCTL_GET_VOLUME_BITMAP = 0x0009006F;
+        public const uint FSCTL_ALLOW_EXTENDED_DASD_IO = 0x00090083;
+
+        public static readonly IntPtr INVALID_HANDLE_VALUE = new IntPtr(-1);
+
+        [StructLayout(LayoutKind.Sequential)]
+        public struct NTFS_VOLUME_DATA_BUFFER
+        {
+            public long VolumeSerialNumber;
+            public long NumberSectors;
+            public long TotalClusters;
+            public long FreeClusters;
+            public long TotalReserved;
+            public uint BytesPerSector;
+            public uint BytesPerCluster;
+            public uint BytesPerFileRecordSegment;
+            public uint ClustersPerFileRecordSegment;
+            public long MftValidDataLength;
+            public long MftStartLcn;
+            public long Mft2StartLcn;
+            public long MftZoneStart;
+            public long MftZoneEnd;
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool ReadFile(
+            IntPtr hFile,
+            byte[] lpBuffer,
+            uint nNumberOfBytesToRead,
+            out uint lpNumberOfBytesRead,
+            IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool WriteFile(
+            IntPtr hFile,
+            byte[] lpBuffer,
+            uint nNumberOfBytesToWrite,
+            out uint lpNumberOfBytesWritten,
+            IntPtr lpOverlapped);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool SetFilePointerEx(
+            IntPtr hFile,
+            long liDistanceToMove,
+            out long lpNewFilePointer,
+            uint dwMoveMethod);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool FlushFileBuffers(IntPtr hFile);
 
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Auto)]
         public static extern IntPtr CreateFile(

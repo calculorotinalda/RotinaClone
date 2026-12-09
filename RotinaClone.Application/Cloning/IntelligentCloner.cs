@@ -14,8 +14,6 @@ namespace RotinaClone.Application.Cloning
 {
     public class IntelligentCloner
     {
-        private const int ClusterSize = 4096; // Standard NTFS cluster size
-
         public async Task ExecuteAsync(
             CloneOptions options,
             Action<CloneSession> progressCallback,
@@ -51,6 +49,26 @@ namespace RotinaClone.Application.Cloning
             session.LogMessage = message;
             progressCallback(session);
             session.LogMessage = string.Empty;
+        }
+
+        public static string BuildRobocopyArgs(string srcPath, string dstDrive, string destFileSystem)
+        {
+            string cleanSrc = srcPath.TrimEnd('\\');
+            if (cleanSrc.Length == 2 && cleanSrc[1] == ':')
+                cleanSrc += "\\\\";
+
+            string cleanDst = dstDrive.TrimEnd('\\') + "\\\\";
+            bool isNtfs = string.IsNullOrWhiteSpace(destFileSystem) ||
+                          destFileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase);
+
+            // /B (Backup privilege) + /COPYALL (DATSOU: Data, Attributes/Hidden/System, Timestamps, Security ACLs, Owner, Auditing)
+            // + /DCOPY:DAT (Directory attributes & timestamps) + /SJ /SL (preserve junctions & symlinks without infinite recursion,
+            // and WITHOUT skipping AppExecLink reparse points like /XJ did!)
+            string copyFlags = isNtfs
+                ? "/E /B /COPYALL /DCOPY:DAT /SJ /SL"
+                : "/E /COPY:DAT /DCOPY:DAT /SJ /SL";
+
+            return $"\"{cleanSrc}\" \"{cleanDst}\" {copyFlags} /R:2 /W:2 /MT:16 /XD \"System Volume Information\" \"$RECYCLE.BIN\" /XF pagefile.sys hiberfil.sys swapfile.sys /BYTES /NC /NDL /NJH /NJS /NP";
         }
 
         private async Task<bool> PerformRealCloneAsync(
@@ -91,7 +109,6 @@ namespace RotinaClone.Application.Cloning
                     ? $"Sistema operativo Windows detetado na origem. Será criada estrutura de arranque {resolvedBoot} ({(resolvedBoot == BootMode.Uefi ? "GPT + EFI + MSR" : "MBR + System Reserved Ativa")})."
                     : $"Disco de dados detetado (sem pasta Windows). Tabela de partições destino: {(resolvedBoot == BootMode.Uefi ? "GPT" : "MBR")}.");
 
-                // Calculate target partition layout (auto-resize or keep original sizes)
                 var plan = PartitionLayoutPlanner.BuildPlan(
                     sourcePartitions,
                     destDiskBytes,
@@ -106,7 +123,6 @@ namespace RotinaClone.Application.Cloning
                     return false;
                 }
 
-                // Allocate free temporary drive letters so there are no collisions
                 int lettersNeeded = plan.DataPartitions.Count + (plan.IsWindowsDisk ? 1 : 0);
                 var freeLetters = DiskBootAndResizeHelper.AllocateFreeDriveLetters(lettersNeeded);
                 if (freeLetters.Count < lettersNeeded)
@@ -170,12 +186,18 @@ namespace RotinaClone.Application.Cloning
                     }
                 }
 
-                // Step 2: Copy files for each partition using Robocopy
+                // Step 2: Clone each partition with 100% Windows 10/11 fidelity
+                //   Tier 1: NTFS Smart Volume Bitmap Block Clone (when dest >= source -> bit-for-bit identical + NTFS extend!)
+                //   Tier 2: Microsoft DISM /Capture-Image /EA + /Apply-Image /EA (for Windows OS shrink-clone e.g. 1TB -> 160GB!)
+                //   Tier 3: High-Fidelity Robocopy (/B /COPYALL /DCOPY:DAT /SJ /SL) for data partitions or fallback
                 long totalUsedBytes = Math.Max(1, plan.DataPartitions.Sum(p => Math.Max(1, GetAdjustedCopySizeBytes(p.Source))));
                 session.TotalBytesToCopy = totalUsedBytes;
                 long cumulativeCopiedBeforePartition = 0;
                 var estimator = new CloneProgressEstimator();
                 var copyStopwatch = Stopwatch.StartNew();
+
+                bool isRunningInWinPe = string.Equals(Path.GetPathRoot(Environment.SystemDirectory), @"X:\", StringComparison.OrdinalIgnoreCase);
+                string? runningSystemDrive = Path.GetPathRoot(Environment.SystemDirectory)?.TrimEnd('\\');
 
                 for (int i = 0; i < plan.DataPartitions.Count; i++)
                 {
@@ -184,105 +206,219 @@ namespace RotinaClone.Application.Cloning
                     string srcDrive = targetPart.Source.DriveLetter.TrimEnd('\\');
                     string dstDrive = targetPart.AssignedTempLetter + ":";
                     long partExpectedBytes = Math.Max(1, GetAdjustedCopySizeBytes(targetPart.Source));
+                    bool isNtfs = targetPart.Source.FileSystem.Equals("NTFS", StringComparison.OrdinalIgnoreCase);
+                    bool destFitsSourceVolume = targetPart.TargetSizeBytes >= targetPart.Source.OriginalSizeBytes;
+                    bool isLiveOsDrive = !isRunningInWinPe &&
+                                         !string.IsNullOrEmpty(runningSystemDrive) &&
+                                         srcDrive.Equals(runningSystemDrive, StringComparison.OrdinalIgnoreCase);
 
-                    long initialDestUsedBytes = 0;
-                    try
+                    await using var vss = (isLiveOsDrive && options.UseVss)
+                        ? await VssShadowSession.TryCreateAsync(srcDrive, msg => EmitLog(session, progressCallback, msg))
+                        : new VssShadowSession();
+
+                    bool cloned = false;
+
+                    // TIER 1: Direct NTFS Smart Volume Bitmap Block Clone (when dest partition >= source partition)
+                    if (isNtfs && destFitsSourceVolume && (!isLiveOsDrive || vss.IsActive))
                     {
-                        var initInfo = new DriveInfo(dstDrive);
-                        if (initInfo.IsReady)
-                        {
-                            initialDestUsedBytes = Math.Max(0, initInfo.TotalSize - initInfo.AvailableFreeSpace);
-                        }
-                    }
-                    catch { }
+                        string rawSourceVol = vss.IsActive ? vss.DeviceObjectPath : $"\\\\.\\{srcDrive}";
+                        bool needsExpand = targetPart.TargetSizeBytes > targetPart.Source.OriginalSizeBytes + (16L * 1024 * 1024);
 
-                    long robocopyTrackedBytes = 0;
+                        session.CurrentOperation = $"A clonar partição {i + 1}/{plan.DataPartitions.Count} por blocos NTFS ({srcDrive} -> {dstDrive})...";
+                        EmitLog(session, progressCallback, $"[TIER 1] A iniciar clonagem NTFS bit-a-bit por bitmap de {srcDrive} para {dstDrive} (preserva 100% pacotes AppX/MSIX, ACLs, pastas ocultas e links)...");
 
-                    session.CurrentOperation = $"A copiar partição {i + 1}/{plan.DataPartitions.Count}: {srcDrive} -> {dstDrive}...";
-                    EmitLog(session, progressCallback, $"A executar Robocopy de {srcDrive}\\ para {dstDrive}\\ (Label: {(string.IsNullOrEmpty(targetPart.CleanLabel) ? "Disco Local" : targetPart.CleanLabel)})...");
-
-                    // /BYTES /NC /NDL /NJH /NJS /NP outputs "<bytes> <path>" per file so we track exact copied bytes live
-                    // /XJ prevents infinite recursion on Windows junctions; skip transient paging/hibernation files
-                    string robocopyArgs = $"\"{srcDrive}\\\\\" \"{dstDrive}\\\\\" /E /COPY:DAT /XJ /R:2 /W:3 /MT:16 /XD \"System Volume Information\" \"$RECYCLE.BIN\" /XF pagefile.sys hiberfil.sys swapfile.sys /BYTES /NC /NDL /NJH /NJS /NP";
-
-                    var copyCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    var monitorTask = Task.Run(async () =>
-                    {
-                        while (!copyCts.Token.IsCancellationRequested)
-                        {
-                            try
+                        var blockResult = await NtfsVolumeBlockCloner.CloneVolumeAsync(
+                            rawSourceVol,
+                            dstDrive,
+                            expandFilesystemAfterClone: needsExpand,
+                            progressCallback: (copied, total, opText) =>
                             {
-                                long driveDeltaBytes = 0;
-                                var dstInfo = new DriveInfo(dstDrive);
-                                if (dstInfo.IsReady)
-                                {
-                                    long currentUsed = Math.Max(0, dstInfo.TotalSize - dstInfo.AvailableFreeSpace);
-                                    driveDeltaBytes = Math.Max(0, currentUsed - initialDestUsedBytes);
-                                }
-
-                                long roboBytes = Interlocked.Read(ref robocopyTrackedBytes);
-                                long partCopied = Math.Max(roboBytes, driveDeltaBytes);
-                                long totalCopied = cumulativeCopiedBeforePartition + partCopied;
-
-                                // If actual copied data slightly exceeds initial estimate, adapt totalBytes upwards smoothly
-                                if (totalCopied > totalUsedBytes)
-                                {
-                                    totalUsedBytes = totalCopied;
-                                    session.TotalBytesToCopy = totalUsedBytes;
-                                }
-
+                                long effectiveTotal = Math.Max(totalUsedBytes, cumulativeCopiedBeforePartition + total);
+                                long totalCopied = cumulativeCopiedBeforePartition + copied;
+                                session.TotalBytesToCopy = effectiveTotal;
                                 session.BytesCopied = totalCopied;
                                 session.ElapsedTime = stopwatch.Elapsed;
-                                int pct = (int)Math.Min(95, (double)totalCopied / Math.Max(1, totalUsedBytes) * 95.0);
-                                session.PercentComplete = pct;
+                                session.PercentComplete = (int)Math.Min(95, (double)totalCopied / Math.Max(1, effectiveTotal) * 95.0);
+                                estimator.Update(totalCopied, effectiveTotal, copyStopwatch.Elapsed.TotalSeconds);
+                                session.CurrentSpeedBytesPerSecond = estimator.CurrentSpeedBytesPerSecond;
+                                session.EstimatedTimeRemaining = estimator.EstimatedTimeRemaining;
+                                session.CurrentOperation = opText;
+                                progressCallback(session);
+                            },
+                            log: msg => EmitLog(session, progressCallback, msg),
+                            cancellationToken: cancellationToken);
 
+                        if (blockResult.Success)
+                        {
+                            cloned = true;
+                            cumulativeCopiedBeforePartition += Math.Max(partExpectedBytes, blockResult.BytesCopied);
+                        }
+                        else
+                        {
+                            EmitLog(session, progressCallback, $"[WARNING] Clonagem direta por blocos NTFS indisponível: {blockResult.Message}. A avançar para motor DISM /EA...");
+                        }
+                    }
+
+                    // TIER 2: Official Microsoft DISM (/Capture-Image /EA + /Apply-Image /EA) for Windows OS partitions
+                    // (ideal for shrink-cloning e.g. 1TB -> 160GB, or fallback when Tier 1 cannot lock volume!)
+                    if (!cloned && targetPart.Source.IsWindowsOs)
+                    {
+                        string captureDir = srcDrive + "\\";
+                        if (vss.IsActive)
+                        {
+                            string? mountedVss = await vss.EnsureDirectoryMountAsync(msg => EmitLog(session, progressCallback, msg));
+                            if (!string.IsNullOrEmpty(mountedVss))
+                            {
+                                captureDir = mountedVss;
+                            }
+                        }
+
+                        session.CurrentOperation = $"A clonar Windows com DISM /EA ({srcDrive} -> {dstDrive})...";
+                        EmitLog(session, progressCallback, $"[TIER 2] A iniciar clonagem fiel Windows via DISM (/EA) de {srcDrive} para {dstDrive} (preserva pacotes MSIX/AppX, CrossDevice, Notepad, PowerShell, ACLs e pastas ocultas)...");
+
+                        var dismResult = await DismImageCloner.CloneWindowsWithDismAsync(
+                            captureDir,
+                            srcDrive,
+                            dstDrive,
+                            partExpectedBytes,
+                            phaseProgressCallback: (partPct, opText) =>
+                            {
+                                long simulatedPartBytes = (long)(partExpectedBytes * (Math.Clamp(partPct, 0, 100) / 100.0));
+                                long totalCopied = cumulativeCopiedBeforePartition + simulatedPartBytes;
+                                session.BytesCopied = totalCopied;
+                                session.ElapsedTime = stopwatch.Elapsed;
+                                session.PercentComplete = (int)Math.Min(95, (double)totalCopied / Math.Max(1, totalUsedBytes) * 95.0);
                                 estimator.Update(totalCopied, totalUsedBytes, copyStopwatch.Elapsed.TotalSeconds);
                                 session.CurrentSpeedBytesPerSecond = estimator.CurrentSpeedBytesPerSecond;
                                 session.EstimatedTimeRemaining = estimator.EstimatedTimeRemaining;
-
+                                session.CurrentOperation = opText;
                                 progressCallback(session);
-                            }
-                            catch { }
+                            },
+                            log: msg => EmitLog(session, progressCallback, msg),
+                            cancellationToken: cancellationToken);
 
-                            try { await Task.Delay(1000, copyCts.Token); } catch { break; }
-                        }
-                    }, copyCts.Token);
-
-                    var roboResult = await PowerShellRunner.RunCommandAsync(
-                        "robocopy.exe",
-                        robocopyArgs,
-                        7200000,
-                        line =>
+                        if (dismResult.Success)
                         {
-                            long fileBytes = CloneProgressEstimator.TryParseRobocopyFileBytes(line);
-                            if (fileBytes > 0)
+                            cloned = true;
+                            cumulativeCopiedBeforePartition += partExpectedBytes;
+                        }
+                        else
+                        {
+                            EmitLog(session, progressCallback, $"[WARNING] DISM não concluído: {dismResult.Message}. A avançar para Robocopy modo Backup (/B /COPYALL /SJ /SL)...");
+                        }
+                    }
+
+                    // TIER 3: High-Fidelity Robocopy (/B /COPYALL /DCOPY:DAT /SJ /SL) for data partitions or fallback
+                    if (!cloned)
+                    {
+                        string copySource = srcDrive;
+                        if (vss.IsActive)
+                        {
+                            string? mountedVss = await vss.EnsureDirectoryMountAsync(msg => EmitLog(session, progressCallback, msg));
+                            if (!string.IsNullOrEmpty(mountedVss))
                             {
-                                Interlocked.Add(ref robocopyTrackedBytes, fileBytes);
+                                copySource = mountedVss;
                             }
-                        });
-                    copyCts.Cancel();
-                    try { await monitorTask; } catch { }
+                        }
 
-                    // Robocopy exit codes 0-7 indicate success (with minor skipped/extra info); >= 8 indicates errors
-                    if (roboResult.ExitCode >= 8)
-                    {
-                        EmitLog(session, progressCallback, $"[WARNING] Robocopy em {srcDrive} -> {dstDrive} terminou com código {roboResult.ExitCode}. Alguns ficheiros em uso pelo sistema podem ter sido ignorados.");
-                    }
-                    else
-                    {
-                        EmitLog(session, progressCallback, $"Cópia de {srcDrive} -> {dstDrive} concluída (código Robocopy: {roboResult.ExitCode}).");
-                    }
+                        long initialDestUsedBytes = 0;
+                        try
+                        {
+                            var initInfo = new DriveInfo(dstDrive);
+                            if (initInfo.IsReady)
+                            {
+                                initialDestUsedBytes = Math.Max(0, initInfo.TotalSize - initInfo.AvailableFreeSpace);
+                            }
+                        }
+                        catch { }
 
-                    cumulativeCopiedBeforePartition += Math.Max(partExpectedBytes, Interlocked.Read(ref robocopyTrackedBytes));
+                        long robocopyTrackedBytes = 0;
+
+                        session.CurrentOperation = $"A copiar partição {i + 1}/{plan.DataPartitions.Count}: {srcDrive} -> {dstDrive}...";
+                        EmitLog(session, progressCallback, $"[TIER 3] A executar Robocopy fiel (/B /COPYALL /DCOPY:DAT /SJ /SL) de {srcDrive}\\ para {dstDrive}\\...");
+
+                        string robocopyArgs = BuildRobocopyArgs(copySource, dstDrive, targetPart.Source.FileSystem);
+
+                        var copyCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                        var monitorTask = Task.Run(async () =>
+                        {
+                            while (!copyCts.Token.IsCancellationRequested)
+                            {
+                                try
+                                {
+                                    long driveDeltaBytes = 0;
+                                    var dstInfo = new DriveInfo(dstDrive);
+                                    if (dstInfo.IsReady)
+                                    {
+                                        long currentUsed = Math.Max(0, dstInfo.TotalSize - dstInfo.AvailableFreeSpace);
+                                        driveDeltaBytes = Math.Max(0, currentUsed - initialDestUsedBytes);
+                                    }
+
+                                    long roboBytes = Interlocked.Read(ref robocopyTrackedBytes);
+                                    long partCopied = Math.Max(roboBytes, driveDeltaBytes);
+                                    long totalCopied = cumulativeCopiedBeforePartition + partCopied;
+
+                                    if (totalCopied > totalUsedBytes)
+                                    {
+                                        totalUsedBytes = totalCopied;
+                                        session.TotalBytesToCopy = totalUsedBytes;
+                                    }
+
+                                    session.BytesCopied = totalCopied;
+                                    session.ElapsedTime = stopwatch.Elapsed;
+                                    session.PercentComplete = (int)Math.Min(95, (double)totalCopied / Math.Max(1, totalUsedBytes) * 95.0);
+
+                                    estimator.Update(totalCopied, totalUsedBytes, copyStopwatch.Elapsed.TotalSeconds);
+                                    session.CurrentSpeedBytesPerSecond = estimator.CurrentSpeedBytesPerSecond;
+                                    session.EstimatedTimeRemaining = estimator.EstimatedTimeRemaining;
+
+                                    progressCallback(session);
+                                }
+                                catch { }
+
+                                try { await Task.Delay(1000, copyCts.Token); } catch { break; }
+                            }
+                        }, copyCts.Token);
+
+                        var roboResult = await PowerShellRunner.RunCommandAsync(
+                            "robocopy.exe",
+                            robocopyArgs,
+                            7200000,
+                            line =>
+                            {
+                                long fileBytes = CloneProgressEstimator.TryParseRobocopyFileBytes(line);
+                                if (fileBytes > 0)
+                                {
+                                    Interlocked.Add(ref robocopyTrackedBytes, fileBytes);
+                                }
+                            });
+                        copyCts.Cancel();
+                        try { await monitorTask; } catch { }
+
+                        if (roboResult.ExitCode >= 8)
+                        {
+                            EmitLog(session, progressCallback, $"[WARNING] Robocopy em {srcDrive} -> {dstDrive} terminou com código {roboResult.ExitCode}. Alguns ficheiros em uso podem ter sido ignorados.");
+                        }
+                        else
+                        {
+                            EmitLog(session, progressCallback, $"Cópia de {srcDrive} -> {dstDrive} concluída (código Robocopy: {roboResult.ExitCode}).");
+                        }
+
+                        cumulativeCopiedBeforePartition += Math.Max(partExpectedBytes, Interlocked.Read(ref robocopyTrackedBytes));
+                    }
                 }
 
-                // Step 3: Configure Windows Bootloader (UEFI or CSM)
+                // Step 3: Clear MountedDevices in cloned registry & configure Windows Bootloader (UEFI or CSM)
                 if (plan.IsWindowsDisk)
                 {
                     var osPart = plan.DataPartitions.FirstOrDefault(p => p.Source.IsWindowsOs) ?? plan.DataPartitions[0];
                     session.CurrentOperation = $"A configurar arranque do Windows ({BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)})...";
                     session.PercentComplete = 96;
                     progressCallback(session);
+
+                    await DismImageCloner.ClearClonedMountedDevicesAsync(
+                        osPart.AssignedTempLetter,
+                        msg => EmitLog(session, progressCallback, msg));
 
                     bool bootOk = await DiskBootAndResizeHelper.ConfigureWindowsBootAsync(
                         osPart.AssignedTempLetter,
@@ -296,7 +432,7 @@ namespace RotinaClone.Application.Cloning
                     }
                 }
 
-                session.BytesCopied = totalUsedBytes;
+                session.BytesCopied = session.TotalBytesToCopy;
                 session.PercentComplete = 100;
                 session.ElapsedTime = stopwatch.Elapsed;
                 session.EstimatedTimeRemaining = TimeSpan.Zero;
@@ -453,8 +589,11 @@ namespace RotinaClone.Application.Cloning
             {
                 foreach (var p in plan.DataPartitions)
                 {
+                    string engineName = p.TargetSizeBytes >= p.Source.OriginalSizeBytes
+                        ? "NTFS Bitmap Block Clone + Extend"
+                        : (p.Source.IsWindowsOs ? "DISM /Capture-Image /EA + /Apply-Image /EA" : "Robocopy /B /COPYALL /SJ /SL");
                     EmitLog(session, progressCallback,
-                        $"[SIMULAÇÃO] Partição {p.Source.DriveLetter}: {p.Source.OriginalSizeBytes / (1024.0 * 1024.0 * 1024.0):F1} GB -> {p.TargetSizeBytes / (1024.0 * 1024.0 * 1024.0):F1} GB ({plan.PartitionStyle})");
+                        $"[SIMULAÇÃO] Partição {p.Source.DriveLetter}: {p.Source.OriginalSizeBytes / (1024.0 * 1024.0 * 1024.0):F1} GB -> {p.TargetSizeBytes / (1024.0 * 1024.0 * 1024.0):F1} GB ({plan.PartitionStyle} | Motor: {engineName})");
                 }
             }
             else
@@ -462,15 +601,16 @@ namespace RotinaClone.Application.Cloning
                 EmitLog(session, progressCallback, $"[SIMULAÇÃO] Aviso de validação: {plan.ValidationError}");
             }
 
-            Thread.Sleep(900);
+            Thread.Sleep(800);
 
             long usedBytes = Math.Max(10L * 1024 * 1024 * 1024, Math.Min(40L * 1024 * 1024 * 1024, simSources.Sum(s => s.UsedSizeBytes)));
             session.TotalBytesToCopy = usedBytes;
-            session.CurrentOperation = "A calcular mapa de clusters utilizados...";
+            session.CurrentOperation = "A simular cópia fiel (pacotes AppX/MSIX, ACLs, pastas ocultas e links)...";
             progressCallback(session);
-            Thread.Sleep(600);
+            Thread.Sleep(500);
 
             var stopwatch = Stopwatch.StartNew();
+            var estimator = new CloneProgressEstimator();
             long copied = 0;
             long step = Math.Max(32L * 1024 * 1024, usedBytes / 120);
 
@@ -492,68 +632,26 @@ namespace RotinaClone.Application.Cloning
                 session.PercentComplete = (int)Math.Min(96, (double)copied / usedBytes * 96);
                 session.ElapsedTime = stopwatch.Elapsed;
 
-                double secs = stopwatch.Elapsed.TotalSeconds;
-                if (secs > 0)
-                {
-                    session.CurrentSpeedBytesPerSecond = copied / secs;
-                    long remaining = usedBytes - copied;
-                    session.EstimatedTimeRemaining = TimeSpan.FromSeconds(remaining / Math.Max(1, session.CurrentSpeedBytesPerSecond));
-                }
+                estimator.Update(copied, usedBytes, stopwatch.Elapsed.TotalSeconds);
+                session.CurrentSpeedBytesPerSecond = estimator.CurrentSpeedBytesPerSecond;
+                session.EstimatedTimeRemaining = estimator.EstimatedTimeRemaining;
 
                 session.CurrentOperation = $"A copiar clusters alocados: {(copied / (1024 * 1024))} MB / {(usedBytes / (1024 * 1024))} MB";
                 progressCallback(session);
             }
 
-            // Simulate boot setup
             string bootCmd = resolvedBoot == BootMode.Uefi
                 ? "bcdboot T:\\Windows /s S: /f UEFI"
                 : "bcdboot T:\\Windows /s S: /f BIOS + bootsect /nt60 S: /mbr /force";
             session.CurrentOperation = $"A configurar arranque ({BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)})...";
-            EmitLog(session, progressCallback, $"[SIMULAÇÃO] Comando de arranque: {bootCmd}");
-            Thread.Sleep(500);
+            EmitLog(session, progressCallback, $"[SIMULAÇÃO] Limpeza MountedDevices + comando de arranque: {bootCmd}");
+            Thread.Sleep(400);
 
             session.PercentComplete = 100;
             session.EstimatedTimeRemaining = TimeSpan.Zero;
             session.Status = "Completed";
             session.CurrentOperation = $"Simulação concluída ({BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)} | Auto-ajuste: {(options.ResizePartitions ? "Sim" : "Não")})!";
             progressCallback(session);
-        }
-
-        // Custom volume bitmap parsing structure for reference/native invocation
-        private bool GetVolumeBitmap(IntPtr hVolume, out byte[]? bitmapBuffer)
-        {
-            bitmapBuffer = null;
-            uint bytesReturned;
-
-            var input = new DiskWin32.STARTING_LCN_INPUT_BUFFER { StartingLcn = 0 };
-            int bufferSize = 1024 * 1024;
-            IntPtr outputPtr = Marshal.AllocHGlobal(bufferSize);
-
-            try
-            {
-                bool success = DiskWin32.DeviceIoControl(
-                    hVolume,
-                    DiskWin32.FSCTL_GET_VOLUME_BITMAP,
-                    ref input,
-                    (uint)Marshal.SizeOf(input),
-                    outputPtr,
-                    (uint)bufferSize,
-                    out bytesReturned,
-                    IntPtr.Zero);
-
-                if (success)
-                {
-                    bitmapBuffer = new byte[bytesReturned];
-                    Marshal.Copy(outputPtr, bitmapBuffer, 0, (int)bytesReturned);
-                    return true;
-                }
-            }
-            finally
-            {
-                Marshal.FreeHGlobal(outputPtr);
-            }
-
-            return false;
         }
     }
 }

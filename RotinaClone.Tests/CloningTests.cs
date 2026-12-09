@@ -287,5 +287,31 @@ namespace RotinaClone.Tests
             Assert.Contains("OAuth2", friendly);
             Assert.Contains("admin.microsoft.com", friendly);
         }
+
+        [Fact]
+        public void TestHighFidelityWindowsCloneHelpers()
+        {
+            // DISM percentage parser
+            Assert.Equal(45.5, DismImageCloner.TryParseDismPercent("[==========================45.5%                          ]"));
+            Assert.Equal(100.0, DismImageCloner.TryParseDismPercent("100.0%"));
+            Assert.Equal(-1.0, DismImageCloner.TryParseDismPercent("Applying image..."));
+
+            // DISM exclusion script excludes transient files & temp WIM without excluding ProgramData or WindowsApps
+            string wimScript = DismImageCloner.GenerateWimExclusionScript();
+            Assert.Contains("\\pagefile.sys", wimScript);
+            Assert.Contains("\\RotinaClone_Temp_*.wim", wimScript);
+            Assert.DoesNotContain("ProgramData", wimScript);
+            Assert.DoesNotContain("WindowsApps", wimScript);
+
+            // Robocopy NTFS args must preserve ACLs (/COPYALL), Backup privilege (/B), Dir attributes (/DCOPY:DAT),
+            // Junctions (/SJ) and Symlinks (/SL), and NEVER use /XJ which drops AppExecLink reparse points!
+            string ntfsArgs = IntelligentCloner.BuildRobocopyArgs("D:", "Y:", "NTFS");
+            Assert.Contains("/B", ntfsArgs);
+            Assert.Contains("/COPYALL", ntfsArgs);
+            Assert.Contains("/DCOPY:DAT", ntfsArgs);
+            Assert.Contains("/SJ", ntfsArgs);
+            Assert.Contains("/SL", ntfsArgs);
+            Assert.DoesNotContain("/XJ", ntfsArgs);
+        }
     }
 }
