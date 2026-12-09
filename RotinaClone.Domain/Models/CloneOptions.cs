@@ -1,9 +1,19 @@
+using System.Collections.Generic;
+
 namespace RotinaClone.Domain.Models
 {
     public class CloneOptions
     {
         public int SourceDiskIndex { get; set; } = -1;
         public int DestinationDiskIndex { get; set; } = -1;
+
+        // Selective partition cloning: empty lists = clone all partitions on source disk
+        public List<int> SelectedPartitionIndices { get; set; } = new List<int>();
+        public List<string> SelectedDriveLetters { get; set; } = new List<string>();
+
+        public bool HasSelectivePartitions =>
+            (SelectedDriveLetters != null && SelectedDriveLetters.Count > 0) ||
+            (SelectedPartitionIndices != null && SelectedPartitionIndices.Count > 0);
         
         // True = Copy all sectors, False = Copy only used sectors
         public bool IsSectorBySector { get; set; } = false;

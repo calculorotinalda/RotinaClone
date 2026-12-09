@@ -88,11 +88,26 @@ namespace RotinaClone.Application.Cloning
                 EmitLog(session, progressCallback, $"Modo de arranque selecionado para o clone: {BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)}");
                 EmitLog(session, progressCallback, $"Auto-ajuste de tamanho do disco: {(options.ResizePartitions ? "ATIVADO" : "DESATIVADO")}");
 
-                var sourcePartitions = QuerySourcePartitions(options.SourceDiskIndex);
-                if (sourcePartitions.Count == 0)
+                var allSourcePartitions = QuerySourcePartitions(options.SourceDiskIndex);
+                if (allSourcePartitions.Count == 0)
                 {
                     EmitLog(session, progressCallback, "[ERROR] Nenhuma partição legível encontrada no disco de origem.");
                     return false;
+                }
+
+                var sourcePartitions = PartitionLayoutPlanner.FilterSelectedPartitions(allSourcePartitions, options);
+                if (sourcePartitions.Count == 0)
+                {
+                    EmitLog(session, progressCallback, "[ERROR] Nenhuma das partições selecionadas foi encontrada no disco de origem.");
+                    return false;
+                }
+
+                if (options.HasSelectivePartitions && sourcePartitions.Count < allSourcePartitions.Count)
+                {
+                    var selectedNames = string.Join(", ", sourcePartitions.Select(p => $"{p.DriveLetter} ({(string.IsNullOrEmpty(p.Label) ? "Disco Local" : p.Label)})"));
+                    var skipped = allSourcePartitions.Except(sourcePartitions).ToList();
+                    var skippedNames = string.Join(", ", skipped.Select(p => $"{p.DriveLetter} ({(string.IsNullOrEmpty(p.Label) ? "Disco Local" : p.Label)})"));
+                    EmitLog(session, progressCallback, $"Clonagem seletiva ativa ({sourcePartitions.Count}/{allSourcePartitions.Count}): Selecionadas = [{selectedNames}] | Ignoradas = [{skippedNames}]");
                 }
 
                 long sourceDiskBytes = DiskBootAndResizeHelper.GetPhysicalDiskSizeBytes(options.SourceDiskIndex);
@@ -497,6 +512,7 @@ namespace RotinaClone.Application.Cloning
                     foreach (var (_, part) in orderedParts.OrderBy(p => p.Offset))
                     {
                         string partitionDeviceID = part["DeviceID"]?.ToString() ?? string.Empty;
+                        int partIndex = part["Index"] != null ? Convert.ToInt32(part["Index"]) : -1;
                         long partSize = part["Size"] != null ? Convert.ToInt64(part["Size"]) : 0;
 
                         string logicalQuery = $"ASSOCIATORS OF {{Win32_DiskPartition.DeviceID='{partitionDeviceID}'}} WHERE AssocClass = Win32_LogicalDiskToPartition";
@@ -532,6 +548,7 @@ namespace RotinaClone.Application.Cloning
 
                                 result.Add(new SourcePartitionSpec
                                 {
+                                    PartitionIndex = partIndex,
                                     DriveLetter = letter,
                                     Label = label,
                                     FileSystem = fs,
@@ -563,11 +580,12 @@ namespace RotinaClone.Application.Cloning
             if (srcBytes <= 0) srcBytes = 512L * 1024 * 1024 * 1024;
             if (dstBytes <= 0) dstBytes = 1024L * 1024 * 1024 * 1024;
 
-            var simSources = QuerySourcePartitions(options.SourceDiskIndex);
-            if (simSources.Count == 0)
+            var allSimSources = QuerySourcePartitions(options.SourceDiskIndex);
+            if (allSimSources.Count == 0)
             {
-                simSources.Add(new SourcePartitionSpec
+                allSimSources.Add(new SourcePartitionSpec
                 {
+                    PartitionIndex = 0,
                     DriveLetter = "C:",
                     Label = "Windows",
                     FileSystem = "NTFS",
@@ -577,12 +595,16 @@ namespace RotinaClone.Application.Cloning
                 });
             }
 
+            var simSources = PartitionLayoutPlanner.FilterSelectedPartitions(allSimSources, options);
+            if (simSources.Count == 0) simSources = allSimSources;
+
             bool isWin = simSources.Any(p => p.IsWindowsOs);
             var plan = PartitionLayoutPlanner.BuildPlan(simSources, dstBytes, resolvedBoot, options.ResizePartitions, isWin);
 
             session.CurrentOperation = "A analisar arranque do Windows e tabela de partições (Simulação)...";
             EmitLog(session, progressCallback, $"[SIMULAÇÃO] Arranque do Windows detetado: {BootEnvironmentHelper.GetBootModeDisplayName(detectedBoot)}");
             EmitLog(session, progressCallback, $"[SIMULAÇÃO] Modo de arranque do clone: {BootEnvironmentHelper.GetBootModeDisplayName(resolvedBoot)}");
+            EmitLog(session, progressCallback, $"[SIMULAÇÃO] Partições selecionadas: {simSources.Count}/{allSimSources.Count} ({string.Join(", ", simSources.Select(s => s.DriveLetter))}) | Windows incluído: {(isWin ? "Sim" : "Não")}");
             EmitLog(session, progressCallback, $"[SIMULAÇÃO] Origem: {srcBytes / (1024.0 * 1024.0 * 1024.0):F1} GB -> Destino: {dstBytes / (1024.0 * 1024.0 * 1024.0):F1} GB | Auto-ajuste: {(options.ResizePartitions ? "ATIVADO" : "DESATIVADO")}");
 
             if (plan.IsValid)

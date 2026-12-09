@@ -10,6 +10,7 @@
              d:DataContext="{d:DesignInstance Type=vms:CloneWizardViewModel}">
 
     <UserControl.Resources>
+        <BooleanToVisibilityConverter x:Key="BoolToVis" />
         <!-- Visibility triggers for steps -->
         <Style x:Key="Step1PanelStyle" TargetType="Grid">
             <Setter Property="Visibility" Value="Collapsed" />
@@ -132,13 +133,14 @@
         <!-- Main Content Host Panels -->
         <Grid Grid.Row="1">
 
-            <!-- STEP 1: Select Source Disk -->
+            <!-- STEP 1: Select Source Disk + Selective Partitions -->
             <Grid Style="{StaticResource Step1PanelStyle}">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
                     <RowDefinition Height="*" />
+                    <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
-                <TextBlock Grid.Row="0" Text="Selecione o disco rígido de ORIGEM que deseja clonar:" Foreground="{DynamicResource TextPrimary}" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,15" />
+                <TextBlock Grid.Row="0" Text="Selecione o disco rígido de ORIGEM e escolha quais partições deseja clonar:" Foreground="{DynamicResource TextPrimary}" FontSize="14" FontWeight="SemiBold" Margin="0,0,0,12" />
                 <ListBox Grid.Row="1" ItemsSource="{Binding AvailableDisks}" SelectedItem="{Binding SelectedSourceDisk}" Background="Transparent" BorderThickness="0">
                     <ListBox.ItemContainerStyle>
                         <Style TargetType="ListBoxItem">
@@ -161,6 +163,75 @@
                         </Style>
                     </ListBox.ItemContainerStyle>
                 </ListBox>
+
+                <!-- Intelligent Selective Partition Picker -->
+                <Border Grid.Row="2"
+                        Style="{DynamicResource GlassCard}"
+                        Padding="12"
+                        Margin="0,10,0,0"
+                        Visibility="{Binding HasSourceDiskSelected, Converter={StaticResource BoolToVis}}">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <StackPanel Grid.Column="0" VerticalAlignment="Center">
+                                <TextBlock Text="Partições do Disco de Origem a Clonar" Foreground="{DynamicResource TextPrimary}" FontSize="13" FontWeight="Bold" />
+                                <TextBlock Text="Desmarque as partições que não pretende copiar (ex.: clonar apenas o Windows sem a partição de dados)." Foreground="{DynamicResource TextSecondary}" FontSize="10.5" />
+                            </StackPanel>
+                            <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
+                                <Button Content="Todas" Padding="10,4" FontSize="11" Margin="0,0,6,0" Command="{Binding SelectAllPartitionsCommand}" />
+                                <Button Content="Só Windows" Padding="10,4" FontSize="11" Margin="0,0,6,0"
+                                        Command="{Binding SelectWindowsOnlyCommand}"
+                                        Visibility="{Binding HasWindowsPartitionOnSource, Converter={StaticResource BoolToVis}}"
+                                        ToolTip="Seleciona apenas a partição do Windows; as partições de arranque UEFI/CSM são geridas automaticamente." />
+                                <Button Content="Só Dados" Padding="10,4" FontSize="11"
+                                        Command="{Binding SelectDataOnlyCommand}"
+                                        Visibility="{Binding HasDataPartitionOnSource, Converter={StaticResource BoolToVis}}"
+                                        ToolTip="Seleciona apenas partições de dados (sem sistema operativo nem arranque)." />
+                            </StackPanel>
+                        </Grid>
+
+                        <ScrollViewer MaxHeight="145" VerticalScrollBarVisibility="Auto">
+                            <ItemsControl ItemsSource="{Binding SourcePartitions}">
+                                <ItemsControl.ItemTemplate>
+                                    <DataTemplate>
+                                        <Border Background="#12FFFFFF" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1" CornerRadius="6" Padding="10,7" Margin="0,0,0,6">
+                                            <Grid>
+                                                <Grid.ColumnDefinitions>
+                                                    <ColumnDefinition Width="Auto" />
+                                                    <ColumnDefinition Width="*" />
+                                                    <ColumnDefinition Width="Auto" />
+                                                </Grid.ColumnDefinitions>
+
+                                                <CheckBox Grid.Column="0"
+                                                          IsChecked="{Binding IsSelected, Mode=TwoWay}"
+                                                          IsEnabled="{Binding CanToggle}"
+                                                          VerticalAlignment="Center"
+                                                          Margin="0,0,10,0" />
+
+                                                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding DisplayTitle}" Foreground="{DynamicResource TextPrimary}" FontSize="12.5" FontWeight="Bold" />
+                                                    <TextBlock Text="{Binding SizeDetailText}" Foreground="{DynamicResource TextSecondary}" FontSize="10.5" />
+                                                </StackPanel>
+
+                                                <Border Grid.Column="2" Background="#2000BFFF" BorderBrush="#4000BFFF" BorderThickness="1" CornerRadius="4" Padding="8,3" VerticalAlignment="Center">
+                                                    <TextBlock Text="{Binding RoleBadge}" Foreground="{DynamicResource InfoColor}" FontSize="10.5" FontWeight="SemiBold" />
+                                                </Border>
+                                            </Grid>
+                                        </Border>
+                                    </DataTemplate>
+                                </ItemsControl.ItemTemplate>
+                            </ItemsControl>
+                        </ScrollViewer>
+
+                        <TextBlock Text="{Binding PartitionSelectionSummary}"
+                                   Foreground="{DynamicResource PrimaryAccent}"
+                                   FontSize="11" FontWeight="SemiBold"
+                                   TextWrapping="Wrap" Margin="2,4,0,0" />
+                    </StackPanel>
+                </Border>
             </Grid>
 
             <!-- STEP 2: Select Target Disk -->
@@ -217,6 +288,7 @@
                                     <TextBlock Text="ORIGEM" Foreground="{DynamicResource TextSecondary}" FontSize="10" FontWeight="Bold" />
                                     <TextBlock Text="{Binding SelectedSourceDisk.Model, FallbackValue='SSD Origem'}" Foreground="{DynamicResource TextPrimary}" FontSize="15" FontWeight="Bold" Margin="0,5" />
                                     <TextBlock Text="{Binding SelectedSourceDisk.TotalSizeGB, StringFormat='{}{0:F1} GB', FallbackValue='512.0 GB'}" Foreground="{DynamicResource TextSecondary}" FontSize="12" />
+                                    <TextBlock Text="{Binding SelectedPartitionsShortText}" Foreground="{DynamicResource InfoColor}" FontSize="10.5" FontWeight="SemiBold" Margin="0,4,0,0" TextWrapping="Wrap" TextAlignment="Center" />
                                 </StackPanel>
 
                                 <TextBlock Grid.Column="1" Text="➔" FontSize="28" Foreground="{DynamicResource PrimaryAccent}" VerticalAlignment="Center" />
@@ -239,8 +311,11 @@
                             <!-- Left options column -->
                             <StackPanel Grid.Column="0" Margin="0,0,12,0">
                                 <TextBlock Text="Modo de Cópia" Foreground="{DynamicResource TextPrimary}" FontSize="12" FontWeight="Bold" Margin="0,0,0,8" />
-                                <RadioButton GroupName="CopyModeGroup" Content="Clonagem Inteligente (Recomendado)" IsChecked="{Binding IsIntelligent}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,6" ToolTip="Copia apenas os dados utilizados e ajusta partições e arranque automaticamente." />
-                                <RadioButton GroupName="CopyModeGroup" Content="Clonagem Setor a Setor" IsChecked="{Binding IsSectorBySector}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,12" ToolTip="Copia cada setor individualmente e expande a partição no final se o auto-ajuste estiver ativo." />
+                                <RadioButton GroupName="CopyModeGroup" Content="Clonagem Inteligente (Recomendado)" IsChecked="{Binding IsIntelligent}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,6" ToolTip="Copia apenas as partições selecionadas, com preservação total de pacotes Windows, auto-ajuste e arranque UEFI/CSM." />
+                                <RadioButton GroupName="CopyModeGroup" Content="Clonagem Setor a Setor (Disco Completo)" IsChecked="{Binding IsSectorBySector}" Foreground="{DynamicResource TextPrimary}" Margin="0,0,0,6" ToolTip="Copia cada setor do disco completo. Quando há seleção parcial de partições, é usada automaticamente a Clonagem Inteligente." />
+                                <TextBlock Text="ℹ Seleção parcial ativa: apenas as partições escolhidas serão clonadas via Clonagem Inteligente."
+                                           Visibility="{Binding IsPartialPartitionSelection, Converter={StaticResource BoolToVis}}"
+                                           Foreground="{DynamicResource PrimaryAccent}" FontSize="10" TextWrapping="Wrap" Margin="18,0,0,10" />
 
                                 <!-- Auto-Resize Section -->
                                 <Border BorderBrush="#3000BFFF" BorderThickness="1" Background="#1200BFFF" CornerRadius="6" Padding="10" Margin="0,0,0,12">

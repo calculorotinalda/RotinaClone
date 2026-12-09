@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Collections.ObjectModel;
+using System.IO;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -11,6 +13,80 @@ using RotinaClone.Application.Cloning;
 
 namespace RotinaClone.App.ViewModels
 {
+    public class SelectablePartitionItem : ViewModelBase
+    {
+        private bool _isSelected;
+        private readonly Action _onSelectionChanged;
+
+        public PartitionInfo Partition { get; }
+        public bool IsAutoBootManaged { get; }
+        public bool IsWindowsOs { get; }
+        public bool CanToggle => !IsAutoBootManaged;
+
+        public string DisplayTitle { get; }
+        public string RoleBadge { get; }
+        public string SizeDetailText { get; }
+
+        public bool IsSelected
+        {
+            get => _isSelected;
+            set
+            {
+                if (!CanToggle) return;
+                if (SetProperty(ref _isSelected, value))
+                {
+                    Partition.IsSelected = value;
+                    _onSelectionChanged?.Invoke();
+                }
+            }
+        }
+
+        public SelectablePartitionItem(PartitionInfo partition, bool isWindowsOs, bool isAutoBootManaged, Action onSelectionChanged)
+        {
+            Partition = partition;
+            IsWindowsOs = isWindowsOs;
+            IsAutoBootManaged = isAutoBootManaged;
+            _onSelectionChanged = onSelectionChanged;
+            _isSelected = !isAutoBootManaged;
+            partition.IsSelected = _isSelected;
+
+            string cleanName = partition.Name?.Trim() ?? string.Empty;
+            if (string.IsNullOrEmpty(cleanName) || cleanName.Contains('#'))
+            {
+                cleanName = !string.IsNullOrEmpty(partition.DriveLetter)
+                    ? "Disco Local"
+                    : (partition.PartitionType.Equals("EFI", StringComparison.OrdinalIgnoreCase)
+                        ? "Sistema EFI"
+                        : partition.PartitionType.Equals("Recovery", StringComparison.OrdinalIgnoreCase)
+                            ? "Recuperação"
+                            : $"Partição {partition.Index + 1}");
+            }
+
+            DisplayTitle = string.IsNullOrEmpty(partition.DriveLetter)
+                ? cleanName
+                : $"{cleanName} ({partition.DriveLetter})";
+
+            RoleBadge = isAutoBootManaged
+                ? "Arranque Automático"
+                : (isWindowsOs ? "SO Windows" : "Dados");
+
+            SizeDetailText = isAutoBootManaged
+                ? $"{partition.TotalSizeGB:F2} GB • {partition.FileSystem} (gerida automaticamente conforme UEFI/CSM)"
+                : $"{partition.UsedSizeGB:F1} GB usados / {partition.TotalSizeGB:F1} GB total • {partition.FileSystem}";
+        }
+
+        public void SetSelectedSilently(bool selected)
+        {
+            if (!CanToggle) return;
+            if (_isSelected != selected)
+            {
+                _isSelected = selected;
+                Partition.IsSelected = selected;
+                OnPropertyChanged(nameof(IsSelected));
+            }
+        }
+    }
+
     public class CloneWizardViewModel : ViewModelBase
     {
         private readonly IDiskService _diskService;
@@ -21,16 +97,22 @@ namespace RotinaClone.App.ViewModels
 
         private int _currentStep = 1; // 1 = Source Select, 2 = Target Select, 3 = Review Options, 4 = Progress
         private ObservableCollection<DiskInfo> _availableDisks = new ObservableCollection<DiskInfo>();
-        
+        private ObservableCollection<SelectablePartitionItem> _sourcePartitions = new ObservableCollection<SelectablePartitionItem>();
+
         private DiskInfo? _selectedSourceDisk;
         private DiskInfo? _selectedDestinationDisk;
-        
+
         private bool _isSectorBySector = false;
         private bool _isIntelligent = true;
         private bool _resizePartitions = true;
         private BootMode _selectedBootMode = BootMode.Auto;
         private string _detectedBootModeText = "UEFI (GPT)";
         private string _resizePreviewText = "Auto-ajuste ativo: as partições serão ajustadas automaticamente ao disco de destino.";
+        private string _partitionSelectionSummary = "Selecione um disco de origem para escolher as partições.";
+        private string _selectedPartitionsShortText = "Todas as partições";
+        private bool _isPartialPartitionSelection = false;
+        private bool _hasWindowsPartitionOnSource = false;
+        private bool _hasDataPartitionOnSource = false;
         private bool _align4K = true;
         private bool _useVss = true;
         private bool _verifyIntegrity = true;
@@ -61,11 +143,28 @@ namespace RotinaClone.App.ViewModels
             set => SetProperty(ref _availableDisks, value);
         }
 
+        public ObservableCollection<SelectablePartitionItem> SourcePartitions
+        {
+            get => _sourcePartitions;
+            set => SetProperty(ref _sourcePartitions, value);
+        }
+
         public DiskInfo? SelectedSourceDisk
         {
             get => _selectedSourceDisk;
-            set { SetProperty(ref _selectedSourceDisk, value); UpdateStepNavigationState(); UpdateResizePreview(); }
+            set
+            {
+                if (SetProperty(ref _selectedSourceDisk, value))
+                {
+                    OnPropertyChanged(nameof(HasSourceDiskSelected));
+                    PopulateSourcePartitions(value);
+                    UpdateStepNavigationState();
+                    UpdateResizePreview();
+                }
+            }
         }
+
+        public bool HasSourceDiskSelected => _selectedSourceDisk != null;
 
         public DiskInfo? SelectedDestinationDisk
         {
@@ -95,6 +194,36 @@ namespace RotinaClone.App.ViewModels
         {
             get => _resizePreviewText;
             set => SetProperty(ref _resizePreviewText, value);
+        }
+
+        public string PartitionSelectionSummary
+        {
+            get => _partitionSelectionSummary;
+            set => SetProperty(ref _partitionSelectionSummary, value);
+        }
+
+        public string SelectedPartitionsShortText
+        {
+            get => _selectedPartitionsShortText;
+            set => SetProperty(ref _selectedPartitionsShortText, value);
+        }
+
+        public bool IsPartialPartitionSelection
+        {
+            get => _isPartialPartitionSelection;
+            set => SetProperty(ref _isPartialPartitionSelection, value);
+        }
+
+        public bool HasWindowsPartitionOnSource
+        {
+            get => _hasWindowsPartitionOnSource;
+            set => SetProperty(ref _hasWindowsPartitionOnSource, value);
+        }
+
+        public bool HasDataPartitionOnSource
+        {
+            get => _hasDataPartitionOnSource;
+            set => SetProperty(ref _hasDataPartitionOnSource, value);
         }
 
         public string DetectedBootModeText
@@ -161,8 +290,11 @@ namespace RotinaClone.App.ViewModels
         public ICommand BackCommand { get; }
         public ICommand StartCommand { get; }
         public ICommand CancelCommand { get; }
+        public ICommand SelectAllPartitionsCommand { get; }
+        public ICommand SelectWindowsOnlyCommand { get; }
+        public ICommand SelectDataOnlyCommand { get; }
 
-        public Action<double, double>? OnSpeedUpdated { get; set; } // Event hooks for real-time speed chart
+        public Action<double, double>? OnSpeedUpdated { get; set; }
 
         public CloneWizardViewModel(
             IDiskService diskService,
@@ -179,6 +311,9 @@ namespace RotinaClone.App.ViewModels
             BackCommand = new RelayCommand(PrevStep);
             StartCommand = new RelayCommand(async () => await StartCloningAsync());
             CancelCommand = new RelayCommand(CancelCloning);
+            SelectAllPartitionsCommand = new RelayCommand(SelectAllPartitions);
+            SelectWindowsOnlyCommand = new RelayCommand(SelectWindowsOnlyPartitions);
+            SelectDataOnlyCommand = new RelayCommand(SelectDataOnlyPartitions);
 
             DetectedBootModeText = _diskService.IsUefiBoot()
                 ? "UEFI (GPT)"
@@ -199,9 +334,134 @@ namespace RotinaClone.App.ViewModels
             var list = await _diskService.GetDisksAsync();
             App.Current?.Dispatcher?.Invoke(() =>
             {
+                int? prevSourceIdx = SelectedSourceDisk?.Index;
+                int? prevDestIdx = SelectedDestinationDisk?.Index;
+
                 AvailableDisks.Clear();
                 foreach (var d in list) AvailableDisks.Add(d);
+
+                if (prevSourceIdx.HasValue)
+                    SelectedSourceDisk = AvailableDisks.FirstOrDefault(d => d.Index == prevSourceIdx.Value);
+                if (prevDestIdx.HasValue)
+                    SelectedDestinationDisk = AvailableDisks.FirstOrDefault(d => d.Index == prevDestIdx.Value);
             });
+        }
+
+        private void PopulateSourcePartitions(DiskInfo? disk)
+        {
+            SourcePartitions.Clear();
+            HasWindowsPartitionOnSource = false;
+            HasDataPartitionOnSource = false;
+
+            if (disk == null || disk.Partitions == null || disk.Partitions.Count == 0)
+            {
+                PartitionSelectionSummary = disk == null
+                    ? "Selecione um disco de origem para escolher as partições."
+                    : "Este disco não possui partições formatadas detetadas.";
+                SelectedPartitionsShortText = "Nenhuma partição";
+                IsPartialPartitionSelection = false;
+                return;
+            }
+
+            foreach (var part in disk.Partitions)
+            {
+                bool hasLetter = !string.IsNullOrWhiteSpace(part.DriveLetter);
+                bool isAutoBoot = !hasLetter &&
+                                  (part.PartitionType.Equals("EFI", StringComparison.OrdinalIgnoreCase) ||
+                                   part.PartitionType.Equals("MSR", StringComparison.OrdinalIgnoreCase) ||
+                                   part.PartitionType.Equals("Recovery", StringComparison.OrdinalIgnoreCase) ||
+                                   part.FileSystem.Equals("FAT32", StringComparison.OrdinalIgnoreCase) && part.TotalSizeGB < 1.0);
+
+                bool isWindowsOs = false;
+                if (hasLetter)
+                {
+                    try
+                    {
+                        isWindowsOs = Directory.Exists(Path.Combine(part.DriveLetter.TrimEnd('\\') + "\\", "Windows"));
+                    }
+                    catch { }
+                }
+
+                var item = new SelectablePartitionItem(part, isWindowsOs, isAutoBoot, OnPartitionSelectionChanged);
+                SourcePartitions.Add(item);
+            }
+
+            HasWindowsPartitionOnSource = SourcePartitions.Any(p => p.CanToggle && p.IsWindowsOs);
+            HasDataPartitionOnSource = SourcePartitions.Any(p => p.CanToggle && !p.IsWindowsOs);
+
+            OnPartitionSelectionChanged();
+        }
+
+        private void SelectAllPartitions()
+        {
+            foreach (var item in SourcePartitions.Where(p => p.CanToggle))
+            {
+                item.SetSelectedSilently(true);
+            }
+            OnPartitionSelectionChanged();
+        }
+
+        private void SelectWindowsOnlyPartitions()
+        {
+            if (!HasWindowsPartitionOnSource) return;
+            foreach (var item in SourcePartitions.Where(p => p.CanToggle))
+            {
+                item.SetSelectedSilently(item.IsWindowsOs);
+            }
+            OnPartitionSelectionChanged();
+        }
+
+        private void SelectDataOnlyPartitions()
+        {
+            if (!HasDataPartitionOnSource) return;
+            foreach (var item in SourcePartitions.Where(p => p.CanToggle))
+            {
+                item.SetSelectedSilently(!item.IsWindowsOs);
+            }
+            OnPartitionSelectionChanged();
+        }
+
+        private void OnPartitionSelectionChanged()
+        {
+            var toggleable = SourcePartitions.Where(p => p.CanToggle).ToList();
+            var selected = toggleable.Where(p => p.IsSelected).ToList();
+
+            IsPartialPartitionSelection = toggleable.Count > 0 && selected.Count > 0 && selected.Count < toggleable.Count;
+
+            // Partial partition selection uses Intelligent Cloner automatically
+            if (IsPartialPartitionSelection && IsSectorBySector)
+            {
+                IsIntelligent = true;
+            }
+
+            if (toggleable.Count == 0)
+            {
+                PartitionSelectionSummary = "Disco sem partições com letra montada.";
+                SelectedPartitionsShortText = "Disco completo";
+            }
+            else if (selected.Count == 0)
+            {
+                PartitionSelectionSummary = "⚠ Selecione pelo menos uma partição para continuar.";
+                SelectedPartitionsShortText = "Nenhuma partição selecionada";
+            }
+            else
+            {
+                double usedGb = selected.Sum(p => p.Partition.UsedSizeGB);
+                double totalGb = selected.Sum(p => p.Partition.TotalSizeGB);
+                bool includesWin = selected.Any(p => p.IsWindowsOs);
+
+                string bootHint = includesWin
+                    ? "Arranque Windows (UEFI/CSM) recriado automaticamente"
+                    : "Apenas partição(ões) de dados (sem partição de arranque)";
+
+                PartitionSelectionSummary = $"{selected.Count} de {toggleable.Count} partições selecionadas • {usedGb:F1} GB usados ({totalGb:F1} GB originais) • {bootHint}";
+                SelectedPartitionsShortText = selected.Count == toggleable.Count
+                    ? $"Todas ({string.Join(", ", selected.Select(s => s.DisplayTitle))})"
+                    : $"Seletivo ({selected.Count}/{toggleable.Count}): {string.Join(", ", selected.Select(s => s.DisplayTitle))}";
+            }
+
+            UpdateStepNavigationState();
+            UpdateResizePreview();
         }
 
         private void NextStep()
@@ -224,7 +484,9 @@ namespace RotinaClone.App.ViewModels
         {
             if (CurrentStep == 1)
             {
-                CanNavigateNext = SelectedSourceDisk != null;
+                var toggleable = SourcePartitions.Where(p => p.CanToggle).ToList();
+                bool hasValidSelection = toggleable.Count == 0 || toggleable.Any(p => p.IsSelected);
+                CanNavigateNext = SelectedSourceDisk != null && hasValidSelection;
             }
             else if (CurrentStep == 2)
             {
@@ -238,38 +500,55 @@ namespace RotinaClone.App.ViewModels
 
         private void UpdateResizePreview()
         {
+            var selected = SourcePartitions.Where(p => p.CanToggle && p.IsSelected).ToList();
+
             if (SelectedSourceDisk == null || SelectedDestinationDisk == null)
             {
                 ResizePreviewText = ResizePartitions
-                    ? "Auto-ajuste ativo: as partições serão ajustadas automaticamente à capacidade do disco de destino."
-                    : "Auto-ajuste desativado: mantém o tamanho original das partições.";
+                    ? "Auto-ajuste ativo: as partições selecionadas serão ajustadas automaticamente à capacidade do disco de destino."
+                    : "Auto-ajuste desativado: mantém o tamanho original das partições selecionadas.";
                 return;
             }
 
-            double srcGb = SelectedSourceDisk.TotalSizeGB;
+            double srcOrigGb = selected.Count > 0
+                ? selected.Sum(p => p.Partition.TotalSizeGB)
+                : SelectedSourceDisk.TotalSizeGB;
+            double srcUsedGb = selected.Count > 0
+                ? selected.Sum(p => p.Partition.UsedSizeGB)
+                : 0;
             double dstGb = SelectedDestinationDisk.TotalSizeGB;
+
+            if (srcUsedGb > 0 && srcUsedGb + 0.5 > dstGb)
+            {
+                ResizePreviewText = $"⚠ Atenção: os dados utilizados nas partições selecionadas ({srcUsedGb:F1} GB) excedem a capacidade do destino ({dstGb:F1} GB). Desmarque partições de dados ou escolha um disco maior.";
+                return;
+            }
 
             if (!ResizePartitions)
             {
-                ResizePreviewText = $"Tamanho original mantido ({srcGb:F1} GB). Espaço extra no destino ficará não alocado.";
+                ResizePreviewText = $"Tamanho original mantido ({srcOrigGb:F1} GB). Espaço extra no destino ficará não alocado.";
             }
-            else if (dstGb > srcGb + 1.0)
+            else if (dstGb > srcOrigGb + 1.0)
             {
-                ResizePreviewText = $"Expansão automática ativa: {srcGb:F1} GB → {dstGb:F1} GB (todo o espaço do disco de destino será aproveitado).";
+                ResizePreviewText = $"Expansão automática ativa: {srcOrigGb:F1} GB selecionados → {dstGb:F1} GB no destino (todo o espaço será aproveitado).";
             }
-            else if (dstGb < srcGb - 1.0)
+            else if (dstGb < srcOrigGb - 1.0)
             {
-                ResizePreviewText = $"Ajuste automático ativo: {srcGb:F1} GB → {dstGb:F1} GB (partições reduzidas automaticamente para caber no destino).";
+                ResizePreviewText = $"Ajuste automático ativo: {srcOrigGb:F1} GB ({srcUsedGb:F1} GB usados) → {dstGb:F1} GB no destino (partições ajustadas automaticamente).";
             }
             else
             {
-                ResizePreviewText = $"Auto-ajuste ativo ({srcGb:F1} GB → {dstGb:F1} GB): partições ajustadas automaticamente.";
+                ResizePreviewText = $"Auto-ajuste ativo ({srcOrigGb:F1} GB → {dstGb:F1} GB): partições selecionadas ajustadas automaticamente.";
             }
         }
 
         private async Task StartCloningAsync()
         {
             if (SelectedSourceDisk == null || SelectedDestinationDisk == null) return;
+
+            var toggleable = SourcePartitions.Where(p => p.CanToggle).ToList();
+            var selectedItems = toggleable.Where(p => p.IsSelected).ToList();
+            bool selectiveSubset = toggleable.Count > 0 && selectedItems.Count > 0 && selectedItems.Count < toggleable.Count;
 
             CurrentStep = 4; // Move to progress screen
             IsCloningRunning = true;
@@ -290,11 +569,12 @@ namespace RotinaClone.App.ViewModels
             OperationLogs = $"[INFO] Sessão iniciada às {DateTime.Now:HH:mm:ss}\n";
             OperationLogs += $"[INFO] Origem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model} - {SelectedSourceDisk.TotalSizeGB:F1} GB)\n";
             OperationLogs += $"[INFO] Destino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model} - {SelectedDestinationDisk.TotalSizeGB:F1} GB)\n";
+            OperationLogs += $"[INFO] Partições: {SelectedPartitionsShortText}\n";
             OperationLogs += $"[INFO] Modo de Arranque: {bootModeLabel}\n";
             OperationLogs += $"[INFO] Auto-ajuste de tamanho do disco: {(ResizePartitions ? "ATIVADO" : "DESATIVADO")}\n";
             OperationLogs += $"[INFO] Modo Simulação: {IsSimulation}\n";
 
-            LogHelper.AppendLog($"[CLONE] Sessão iniciada | Origem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model}) -> Destino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model}) | Boot: {bootModeLabel} | Auto-ajuste: {ResizePartitions} | Simulação: {IsSimulation}");
+            LogHelper.AppendLog($"[CLONE] Sessão iniciada | Origem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model}) -> Destino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model}) | Partições: {SelectedPartitionsShortText} | Boot: {bootModeLabel} | Auto-ajuste: {ResizePartitions} | Simulação: {IsSimulation}");
 
             _cts = new CancellationTokenSource();
 
@@ -302,8 +582,14 @@ namespace RotinaClone.App.ViewModels
             {
                 SourceDiskIndex = SelectedSourceDisk.Index,
                 DestinationDiskIndex = SelectedDestinationDisk.Index,
-                IsSectorBySector = IsSectorBySector,
-                IsIntelligent = IsIntelligent,
+                SelectedDriveLetters = selectiveSubset
+                    ? selectedItems.Where(p => !string.IsNullOrWhiteSpace(p.Partition.DriveLetter)).Select(p => p.Partition.DriveLetter).ToList()
+                    : new List<string>(),
+                SelectedPartitionIndices = selectiveSubset
+                    ? selectedItems.Select(p => p.Partition.Index).ToList()
+                    : new List<int>(),
+                IsSectorBySector = IsSectorBySector && !selectiveSubset,
+                IsIntelligent = IsIntelligent || selectiveSubset,
                 ResizePartitions = ResizePartitions,
                 TargetBootMode = SelectedBootMode,
                 Align4K = Align4K,
@@ -357,7 +643,6 @@ namespace RotinaClone.App.ViewModels
                             LogHelper.AppendLog($"[CLONE] {logMsg}");
                         }
 
-                        // Trigger visual chart update if hooks exist
                         if (status == "Running" && speedMb > 0)
                         {
                             OnSpeedUpdated?.Invoke(speedMb, speedMb * 0.95);
@@ -377,7 +662,7 @@ namespace RotinaClone.App.ViewModels
                 {
                     var mailRes = await _emailService.SendNotificationIfEnabledAsync(
                         $"[Rotina Clone] Clonagem finalizada ({StatusText})",
-                        $"Estado: {StatusText}\r\nOrigem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model})\r\nDestino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model})\r\nModo de Arranque: {bootModeLabel}\r\nAuto-ajuste: {(ResizePartitions ? "Sim" : "Não")}\r\nTempo decorrido: {ElapsedTimeText}\r\nDetalhes: {CurrentOperationText}");
+                        $"Estado: {StatusText}\r\nOrigem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model})\r\nDestino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model})\r\nPartições: {SelectedPartitionsShortText}\r\nModo de Arranque: {bootModeLabel}\r\nAuto-ajuste: {(ResizePartitions ? "Sim" : "Não")}\r\nTempo decorrido: {ElapsedTimeText}\r\nDetalhes: {CurrentOperationText}");
                     if (mailRes.Success)
                     {
                         LogHelper.AppendLog($"[SMTP] {mailRes.Message}");
@@ -410,7 +695,7 @@ namespace RotinaClone.App.ViewModels
                 {
                     await _emailService.SendNotificationIfEnabledAsync(
                         "[Rotina Clone] ERRO na Clonagem de Disco",
-                        $"A clonagem falhou.\r\nOrigem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model})\r\nDestino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model})\r\nErro: {ex.Message}");
+                        $"A clonagem falhou.\r\nOrigem: Disk {SelectedSourceDisk.Index} ({SelectedSourceDisk.Model})\r\nDestino: Disk {SelectedDestinationDisk.Index} ({SelectedDestinationDisk.Model})\r\nPartições: {SelectedPartitionsShortText}\r\nErro: {ex.Message}");
                 }
             }
         }

@@ -313,5 +313,61 @@ namespace RotinaClone.Tests
             Assert.Contains("/SL", ntfsArgs);
             Assert.DoesNotContain("/XJ", ntfsArgs);
         }
+
+        [Fact]
+        public void TestSelectivePartitionCloning_WindowsOnlyAndDataOnly()
+        {
+            var allParts = new List<SourcePartitionSpec>
+            {
+                new SourcePartitionSpec
+                {
+                    PartitionIndex = 1,
+                    DriveLetter = "C:",
+                    Label = "Windows",
+                    FileSystem = "NTFS",
+                    OriginalSizeBytes = 200L * GiB,
+                    UsedSizeBytes = 70L * GiB,
+                    IsWindowsOs = true
+                },
+                new SourcePartitionSpec
+                {
+                    PartitionIndex = 2,
+                    DriveLetter = "D:",
+                    Label = "Dados",
+                    FileSystem = "NTFS",
+                    OriginalSizeBytes = 700L * GiB,
+                    UsedSizeBytes = 500L * GiB,
+                    IsWindowsOs = false
+                }
+            };
+
+            // 1. No selection -> returns all partitions
+            var fullOptions = new CloneOptions();
+            Assert.False(fullOptions.HasSelectivePartitions);
+            Assert.Equal(2, PartitionLayoutPlanner.FilterSelectedPartitions(allParts, fullOptions).Count);
+
+            // 2. Select ONLY Windows C: -> fits on a 256GB SSD even though D: has 500GB!
+            var winOnlyOptions = new CloneOptions { SelectedDriveLetters = new List<string> { "C:" } };
+            var winSelected = PartitionLayoutPlanner.FilterSelectedPartitions(allParts, winOnlyOptions);
+            Assert.Single(winSelected);
+            Assert.Equal("C:", winSelected[0].DriveLetter);
+
+            var winPlan = PartitionLayoutPlanner.BuildPlan(winSelected, 240L * GiB, BootMode.Uefi, resizePartitions: true, isWindowsDisk: true);
+            Assert.True(winPlan.IsValid);
+            string winScript = PartitionLayoutPlanner.GenerateDiskpartScript(1, winPlan, align4K: true);
+            Assert.Contains("create partition efi size=260", winScript);
+
+            // 3. Select ONLY Data D: -> clones as pure data disk WITHOUT creating EFI/MSR boot partitions!
+            var dataOnlyOptions = new CloneOptions { SelectedDriveLetters = new List<string> { "D:" } };
+            var dataSelected = PartitionLayoutPlanner.FilterSelectedPartitions(allParts, dataOnlyOptions);
+            Assert.Single(dataSelected);
+            Assert.Equal("D:", dataSelected[0].DriveLetter);
+
+            var dataPlan = PartitionLayoutPlanner.BuildPlan(dataSelected, 931L * GiB, BootMode.Uefi, resizePartitions: true, isWindowsDisk: false);
+            Assert.True(dataPlan.IsValid);
+            string dataScript = PartitionLayoutPlanner.GenerateDiskpartScript(1, dataPlan, align4K: true);
+            Assert.DoesNotContain("create partition efi", dataScript);
+            Assert.Contains("convert gpt", dataScript);
+        }
     }
 }

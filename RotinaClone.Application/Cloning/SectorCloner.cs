@@ -27,6 +27,14 @@ namespace RotinaClone.Application.Cloning
 
             await Task.Run(async () =>
             {
+                if (options.HasSelectivePartitions)
+                {
+                    EmitLog(session, progressCallback, "[INFO] Clonagem seletiva de partições ativa: a redirecionar para Clonagem Inteligente para copiar apenas as partições selecionadas.");
+                    var smart = new IntelligentCloner();
+                    await smart.ExecuteAsync(options, progressCallback, cancellationToken);
+                    return;
+                }
+
                 string sourcePath = $"\\\\.\\PhysicalDrive{options.SourceDiskIndex}";
                 string destPath = $"\\\\.\\PhysicalDrive{options.DestinationDiskIndex}";
 

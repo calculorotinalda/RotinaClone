@@ -8,6 +8,7 @@ namespace RotinaClone.Application.Cloning
 {
     public class SourcePartitionSpec
     {
+        public int PartitionIndex { get; set; } = -1;
         public string DriveLetter { get; set; } = string.Empty; // e.g. "C:"
         public string Label { get; set; } = string.Empty;
         public string FileSystem { get; set; } = "NTFS";
@@ -47,6 +48,51 @@ namespace RotinaClone.Application.Cloning
         public const long CsmSystemReservedSizeMB = 500;
         public const long AlignmentSafetyMarginMB = 16;
         private const long MiB = 1024L * 1024L;
+
+        /// <summary>
+        /// Filters source partitions according to CloneOptions selective partition selection.
+        /// When no specific partitions are selected, returns all partitions (full disk clone).
+        /// </summary>
+        public static List<SourcePartitionSpec> FilterSelectedPartitions(
+            List<SourcePartitionSpec> allPartitions,
+            CloneOptions options)
+        {
+            if (allPartitions == null || allPartitions.Count == 0)
+                return new List<SourcePartitionSpec>();
+
+            if (options == null || !options.HasSelectivePartitions)
+                return new List<SourcePartitionSpec>(allPartitions);
+
+            var normalizedLetters = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (options.SelectedDriveLetters != null)
+            {
+                foreach (var l in options.SelectedDriveLetters)
+                {
+                    if (!string.IsNullOrWhiteSpace(l))
+                    {
+                        string clean = l.Trim().TrimEnd('\\', ':') + ":";
+                        normalizedLetters.Add(clean);
+                    }
+                }
+            }
+
+            var indexSet = new HashSet<int>(options.SelectedPartitionIndices ?? new List<int>());
+
+            return allPartitions.Where(p =>
+            {
+                if (p.PartitionIndex >= 0 && indexSet.Contains(p.PartitionIndex))
+                    return true;
+
+                if (!string.IsNullOrWhiteSpace(p.DriveLetter))
+                {
+                    string norm = p.DriveLetter.Trim().TrimEnd('\\', ':') + ":";
+                    if (normalizedLetters.Contains(norm))
+                        return true;
+                }
+
+                return false;
+            }).ToList();
+        }
 
         public static DiskLayoutPlan BuildPlan(
             List<SourcePartitionSpec> sourcePartitions,

@@ -71,6 +71,7 @@ namespace RotinaClone.CLI
             Console.WriteLine("  --intelligent                      Ativa a cópia inteligente (padrão).");
             Console.WriteLine("  --sector                           Ativa a cópia setor a setor.");
             Console.WriteLine("  --boot <auto|uefi|csm>             Modo de arranque do destino (padrão: auto, segue o boot do Windows).");
+            Console.WriteLine("  --partitions <C:,D:>               Clona apenas as partições especificadas (separadas por vírgula).");
             Console.WriteLine("  --no-resize                        Desativa o auto-ajuste de partições ao tamanho do disco de destino.");
             Console.WriteLine("  --execute                          Desativa a simulação (gravação real!).");
         }
@@ -103,6 +104,13 @@ namespace RotinaClone.CLI
             bool execute = args.Contains("--execute");
             bool noResize = args.Contains("--no-resize");
             string bootArg = GetArgValueString(args, "--boot", "auto").ToLowerInvariant();
+            string partitionsArg = GetArgValueString(args, "--partitions", string.Empty);
+            var selectedLetters = partitionsArg
+                .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => p.Trim().TrimEnd('\\', ':') + ":")
+                .Where(p => p.Length >= 2)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
             BootMode bootMode = bootArg switch
             {
                 "uefi" => BootMode.Uefi,
@@ -122,14 +130,16 @@ namespace RotinaClone.CLI
             {
                 SourceDiskIndex = source,
                 DestinationDiskIndex = target,
-                IsSectorBySector = sector,
-                IsIntelligent = !sector,
+                SelectedDriveLetters = selectedLetters,
+                IsSectorBySector = sector && selectedLetters.Count == 0,
+                IsIntelligent = !sector || selectedLetters.Count > 0,
                 ResizePartitions = !noResize,
                 TargetBootMode = bootMode,
                 IsSimulation = !execute
             };
 
-            Console.WriteLine($"\n[INFO] Iniciando clonagem (Simulação: {options.IsSimulation} | Auto-ajuste: {options.ResizePartitions} | Boot: {options.TargetBootMode})...");
+            string partDesc = selectedLetters.Count > 0 ? string.Join(", ", selectedLetters) : "Todas";
+            Console.WriteLine($"\n[INFO] Iniciando clonagem (Simulação: {options.IsSimulation} | Partições: {partDesc} | Auto-ajuste: {options.ResizePartitions} | Boot: {options.TargetBootMode})...");
             var engine = new CloningEngine();
             
             using (var cts = new CancellationTokenSource())
