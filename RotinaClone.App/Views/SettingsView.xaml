@@ -208,11 +208,18 @@
                                 </StackPanel>
                             </Grid>
 
-                            <!-- Row 4: SSL/TLS option -->
-                            <CheckBox Content="Usar encriptação segura SSL / TLS (Recomendado)"
-                                      IsChecked="{Binding SmtpUseSsl}"
-                                      Foreground="{DynamicResource TextPrimary}"
-                                      FontSize="11.5" Margin="0,2,0,14" />
+                            <!-- Row 4: SSL/TLS & Authentication options -->
+                            <StackPanel Orientation="Horizontal" Margin="0,2,0,14">
+                                <CheckBox Content="Usar encriptação SSL / TLS (587 / 465)"
+                                          IsChecked="{Binding SmtpUseSsl}"
+                                          Foreground="{DynamicResource TextPrimary}"
+                                          FontSize="11.5" Margin="0,0,18,0" />
+                                <CheckBox Content="Requer autenticação (User / Password)"
+                                          IsChecked="{Binding SmtpRequiresAuth}"
+                                          Foreground="{DynamicResource TextPrimary}"
+                                          FontSize="11.5"
+                                          ToolTip="Desmarque apenas para servidores sem autenticação (ex.: Microsoft 365 Direct Send / Relay na porta 25)." />
+                            </StackPanel>
 
                             <!-- Row 5: Action buttons -->
                             <StackPanel Orientation="Horizontal" Margin="0,0,0,8">

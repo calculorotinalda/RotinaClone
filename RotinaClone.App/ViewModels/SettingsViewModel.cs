@@ -18,6 +18,7 @@ namespace RotinaClone.App.ViewModels
         private string _smtpServer = string.Empty;
         private int _smtpPort = 587;
         private bool _smtpUseSsl = true;
+        private bool _smtpRequiresAuth = true;
         private string _smtpUsername = string.Empty;
         private string _smtpPassword = string.Empty;
         private string _smtpFromEmail = string.Empty;
@@ -101,6 +102,18 @@ namespace RotinaClone.App.ViewModels
                 if (SetProperty(ref _smtpUseSsl, value))
                 {
                     _ = SaveSettingSafeAsync("SmtpUseSsl", value.ToString());
+                }
+            }
+        }
+
+        public bool SmtpRequiresAuth
+        {
+            get => _smtpRequiresAuth;
+            set
+            {
+                if (SetProperty(ref _smtpRequiresAuth, value))
+                {
+                    _ = SaveSettingSafeAsync("SmtpRequiresAuth", value.ToString());
                 }
             }
         }
@@ -201,6 +214,7 @@ namespace RotinaClone.App.ViewModels
                     _smtpServer = smtp.Server;
                     _smtpPort = smtp.Port;
                     _smtpUseSsl = smtp.UseSsl;
+                    _smtpRequiresAuth = smtp.RequiresAuth;
                     _smtpUsername = smtp.Username;
                     _smtpPassword = smtp.Password;
                     _smtpFromEmail = smtp.FromEmail;
@@ -212,6 +226,7 @@ namespace RotinaClone.App.ViewModels
                     OnPropertyChanged(nameof(SmtpServer));
                     OnPropertyChanged(nameof(SmtpPort));
                     OnPropertyChanged(nameof(SmtpUseSsl));
+                    OnPropertyChanged(nameof(SmtpRequiresAuth));
                     OnPropertyChanged(nameof(SmtpUsername));
                     OnPropertyChanged(nameof(SmtpPassword));
                     OnPropertyChanged(nameof(SmtpFromEmail));
@@ -235,6 +250,7 @@ namespace RotinaClone.App.ViewModels
                 Server = SmtpServer?.Trim() ?? string.Empty,
                 Port = SmtpPort,
                 UseSsl = SmtpUseSsl,
+                RequiresAuth = SmtpRequiresAuth,
                 Username = SmtpUsername?.Trim() ?? string.Empty,
                 Password = SmtpPassword ?? string.Empty,
                 FromEmail = SmtpFromEmail?.Trim() ?? string.Empty,

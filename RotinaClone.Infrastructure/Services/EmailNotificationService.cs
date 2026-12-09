@@ -1,7 +1,12 @@
 using System;
+using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Mail;
+using System.Net.Security;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
+using System.Security.Authentication;
 using System.Text;
 using System.Threading.Tasks;
 using RotinaClone.Domain.Interfaces;
@@ -25,6 +30,7 @@ namespace RotinaClone.Infrastructure.Services
             string server = await _settingsRepo.GetSettingAsync("SmtpServer", "");
             string portStr = await _settingsRepo.GetSettingAsync("SmtpPort", "587");
             string sslStr = await _settingsRepo.GetSettingAsync("SmtpUseSsl", "True");
+            string authStr = await _settingsRepo.GetSettingAsync("SmtpRequiresAuth", "True");
             string user = await _settingsRepo.GetSettingAsync("SmtpUsername", "");
             string rawPass = await _settingsRepo.GetSettingAsync("SmtpPassword", "");
             string fromEmail = await _settingsRepo.GetSettingAsync("SmtpFromEmail", "");
@@ -36,6 +42,7 @@ namespace RotinaClone.Infrastructure.Services
                 Server = server,
                 Port = int.TryParse(portStr, out int p) && p > 0 && p <= 65535 ? p : 587,
                 UseSsl = !bool.TryParse(sslStr, out bool ssl) || ssl,
+                RequiresAuth = !bool.TryParse(authStr, out bool auth) || auth,
                 Username = user,
                 Password = UnprotectSecret(rawPass),
                 FromEmail = fromEmail,
@@ -49,6 +56,7 @@ namespace RotinaClone.Infrastructure.Services
             await _settingsRepo.SaveSettingAsync("SmtpServer", settings.Server?.Trim() ?? string.Empty);
             await _settingsRepo.SaveSettingAsync("SmtpPort", settings.Port.ToString());
             await _settingsRepo.SaveSettingAsync("SmtpUseSsl", settings.UseSsl.ToString());
+            await _settingsRepo.SaveSettingAsync("SmtpRequiresAuth", settings.RequiresAuth.ToString());
             await _settingsRepo.SaveSettingAsync("SmtpUsername", settings.Username?.Trim() ?? string.Empty);
             await _settingsRepo.SaveSettingAsync("SmtpPassword", ProtectSecret(settings.Password ?? string.Empty));
             await _settingsRepo.SaveSettingAsync("SmtpFromEmail", settings.FromEmail?.Trim() ?? string.Empty);
@@ -76,6 +84,15 @@ namespace RotinaClone.Infrastructure.Services
 
             try
             {
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12 | SecurityProtocolType.Tls13;
+
+                // Port 465 uses Implicit SSL/TLS from the first byte (System.Net.Mail.SmtpClient only supports STARTTLS!)
+                if (settings.Port == 465 && settings.UseSsl)
+                {
+                    await SendImplicitSslAsync(settings, subject, body);
+                    return (true, $"E-mail enviado com sucesso (SSL/465) para {settings.ToEmail.Trim()}.");
+                }
+
                 string fromAddress = settings.EffectiveFromEmail;
                 string toAddress = settings.ToEmail.Trim();
 
@@ -89,14 +106,9 @@ namespace RotinaClone.Infrastructure.Services
                     SubjectEncoding = Encoding.UTF8
                 };
 
-                // Support multiple destination addresses separated by comma or semicolon
-                foreach (var recipient in toAddress.Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries))
+                foreach (var recipient in ParseRecipients(toAddress))
                 {
-                    string trimmed = recipient.Trim();
-                    if (!string.IsNullOrWhiteSpace(trimmed))
-                    {
-                        message.To.Add(trimmed);
-                    }
+                    message.To.Add(recipient);
                 }
 
                 using var client = new SmtpClient(settings.Server.Trim(), settings.Port)
@@ -107,7 +119,7 @@ namespace RotinaClone.Infrastructure.Services
                     Timeout = 20000
                 };
 
-                if (!string.IsNullOrWhiteSpace(settings.Username))
+                if (settings.RequiresAuth && !string.IsNullOrWhiteSpace(settings.Username))
                 {
                     client.Credentials = new NetworkCredential(settings.Username.Trim(), settings.Password ?? string.Empty);
                 }
@@ -117,12 +129,146 @@ namespace RotinaClone.Infrastructure.Services
             }
             catch (SmtpException ex)
             {
-                return (false, $"Erro SMTP ({ex.StatusCode}): {ex.Message}");
+                return (false, FormatFriendlySmtpError(ex.Message, ex.StatusCode.ToString()));
             }
             catch (Exception ex)
             {
-                return (false, $"Falha ao enviar e-mail: {ex.Message}");
+                return (false, FormatFriendlySmtpError(ex.Message, null));
             }
+        }
+
+        /// <summary>
+        /// Native Implicit SSL/TLS (port 465) SMTP sender for servers that do not use STARTTLS on 587.
+        /// </summary>
+        private static async Task SendImplicitSslAsync(SmtpSettings settings, string subject, string body)
+        {
+            string host = settings.Server.Trim();
+            string fromAddress = settings.EffectiveFromEmail;
+            var recipients = ParseRecipients(settings.ToEmail);
+
+            using var tcp = new TcpClient { SendTimeout = 20000, ReceiveTimeout = 20000 };
+            await tcp.ConnectAsync(host, settings.Port);
+
+            using var ssl = new SslStream(tcp.GetStream(), false);
+            await ssl.AuthenticateAsClientAsync(host, null, SslProtocols.Tls12 | SslProtocols.Tls13, false);
+
+            using var reader = new StreamReader(ssl, Encoding.ASCII, false, 1024, leaveOpen: true);
+            using var writer = new StreamWriter(ssl, Encoding.ASCII, 1024, leaveOpen: true) { NewLine = "\r\n", AutoFlush = true };
+
+            await ExpectSmtpCodeAsync(reader, 220);
+            await writer.WriteLineAsync($"EHLO {Environment.MachineName}");
+            await ExpectSmtpCodeAsync(reader, 250);
+
+            if (settings.RequiresAuth)
+            {
+                await writer.WriteLineAsync("AUTH LOGIN");
+                await ExpectSmtpCodeAsync(reader, 334);
+                await writer.WriteLineAsync(Convert.ToBase64String(Encoding.UTF8.GetBytes(settings.Username.Trim())));
+                await ExpectSmtpCodeAsync(reader, 334);
+                await writer.WriteLineAsync(Convert.ToBase64String(Encoding.UTF8.GetBytes(settings.Password ?? string.Empty)));
+                await ExpectSmtpCodeAsync(reader, 235);
+            }
+
+            await writer.WriteLineAsync($"MAIL FROM:<{fromAddress}>");
+            await ExpectSmtpCodeAsync(reader, 250);
+
+            foreach (var rcpt in recipients)
+            {
+                await writer.WriteLineAsync($"RCPT TO:<{rcpt}>");
+                await ExpectSmtpCodeAsync(reader, 250, 251);
+            }
+
+            await writer.WriteLineAsync("DATA");
+            await ExpectSmtpCodeAsync(reader, 354);
+
+            string encodedSubject = $"=?UTF-8?B?{Convert.ToBase64String(Encoding.UTF8.GetBytes(subject))}?=";
+            string encodedBody = Convert.ToBase64String(Encoding.UTF8.GetBytes(body), Base64FormattingOptions.InsertLineBreaks);
+            var rawMsg = new StringBuilder();
+            rawMsg.AppendLine($"From: \"Rotina Clone Enterprise\" <{fromAddress}>");
+            rawMsg.AppendLine($"To: {string.Join(", ", recipients)}");
+            rawMsg.AppendLine($"Subject: {encodedSubject}");
+            rawMsg.AppendLine($"Date: {DateTimeOffset.UtcNow:ddd, dd MMM yyyy HH:mm:ss +0000}");
+            rawMsg.AppendLine("MIME-Version: 1.0");
+            rawMsg.AppendLine("Content-Type: text/plain; charset=utf-8");
+            rawMsg.AppendLine("Content-Transfer-Encoding: base64");
+            rawMsg.AppendLine();
+            rawMsg.AppendLine(encodedBody);
+            rawMsg.Append(".");
+
+            await writer.WriteLineAsync(rawMsg.ToString());
+            await ExpectSmtpCodeAsync(reader, 250);
+
+            await writer.WriteLineAsync("QUIT");
+        }
+
+        private static async Task ExpectSmtpCodeAsync(StreamReader reader, params int[] expectedCodes)
+        {
+            var fullResponse = new StringBuilder();
+            int lastCode = -1;
+
+            while (true)
+            {
+                string? line = await reader.ReadLineAsync();
+                if (line == null)
+                {
+                    throw new IOException("Ligação fechada inesperadamente pelo servidor SMTP.");
+                }
+
+                fullResponse.AppendLine(line);
+                if (line.Length >= 3 && int.TryParse(line.Substring(0, 3), out int code))
+                {
+                    lastCode = code;
+                    // Multi-line SMTP replies have '-' after the 3-digit code; final line has ' ' or end of line
+                    if (line.Length == 3 || line[3] == ' ')
+                    {
+                        break;
+                    }
+                }
+                else
+                {
+                    break;
+                }
+            }
+
+            if (!expectedCodes.Contains(lastCode))
+            {
+                throw new InvalidOperationException(fullResponse.ToString().Trim());
+            }
+        }
+
+        private static string[] ParseRecipients(string toEmail)
+        {
+            return toEmail
+                .Split(new[] { ',', ';' }, StringSplitOptions.RemoveEmptyEntries)
+                .Select(r => r.Trim())
+                .Where(r => !string.IsNullOrWhiteSpace(r))
+                .ToArray();
+        }
+
+        public static string FormatFriendlySmtpError(string rawMessage, string? statusCode)
+        {
+            if (rawMessage.Contains("SmtpClientAuthentication is disabled", StringComparison.OrdinalIgnoreCase) ||
+                rawMessage.Contains("5.7.139", StringComparison.OrdinalIgnoreCase))
+            {
+                return "O Microsoft 365 bloqueou o envio: SMTP AUTH está desativado neste domínio/conta (erro 535 5.7.139). " +
+                       "Solução: no Centro de Administração do Microsoft 365 (admin.microsoft.com) → Utilizadores ativos → conta → Correio → Gerir aplicações de e-mail, ative 'SMTP autenticado' (ou utilize Direct Send na porta 25 sem autenticação / outro servidor SMTP).";
+            }
+
+            if (rawMessage.Contains("5.7.9", StringComparison.OrdinalIgnoreCase) ||
+                rawMessage.Contains("Application-specific password", StringComparison.OrdinalIgnoreCase))
+            {
+                return "A conta exige uma Palavra-passe de Aplicação (2FA/MFA ativo). Crie uma App Password nas definições de segurança da sua conta de e-mail e utilize-a no campo Palavra-passe SMTP.";
+            }
+
+            if (rawMessage.Contains("535", StringComparison.OrdinalIgnoreCase) ||
+                rawMessage.Contains("Authentication", StringComparison.OrdinalIgnoreCase))
+            {
+                return $"Autenticação SMTP recusada pelo servidor. Verifique o Utilizador e a Palavra-passe (ou App Password se tiver 2FA ativo). Detalhe: {rawMessage}";
+            }
+
+            return string.IsNullOrEmpty(statusCode)
+                ? $"Falha ao enviar e-mail: {rawMessage}"
+                : $"Erro SMTP ({statusCode}): {rawMessage}";
         }
 
         public static string ValidateSettings(SmtpSettings settings)
@@ -130,15 +276,18 @@ namespace RotinaClone.Infrastructure.Services
             if (settings == null)
                 return "Configuração SMTP inválida.";
             if (string.IsNullOrWhiteSpace(settings.Server))
-                return "Indique o servidor SMTP (ex.: smtp.gmail.com ou mail.seudominio.com).";
+                return "Indique o servidor SMTP (ex.: smtp.office365.com, smtp.gmail.com ou mail.seudominio.com).";
             if (settings.Port <= 0 || settings.Port > 65535)
-                return "A porta SMTP deve estar entre 1 e 65535 (ex.: 587 ou 465).";
-            if (string.IsNullOrWhiteSpace(settings.Username))
-                return "Indique o utilizador SMTP para autenticação.";
-            if (string.IsNullOrWhiteSpace(settings.Password))
-                return "Indique a palavra-passe SMTP.";
+                return "A porta SMTP deve estar entre 1 e 65535 (ex.: 587, 465 ou 25).";
+            if (settings.RequiresAuth)
+            {
+                if (string.IsNullOrWhiteSpace(settings.Username))
+                    return "Indique o utilizador SMTP para autenticação (ou desative a autenticação para Direct Send / Relay).";
+                if (string.IsNullOrWhiteSpace(settings.Password))
+                    return "Indique a palavra-passe SMTP.";
+            }
             if (string.IsNullOrWhiteSpace(settings.EffectiveFromEmail) || !settings.EffectiveFromEmail.Contains('@'))
-                return "Indique um e-mail de remetente válido (ou use um e-mail no campo Utilizador SMTP).";
+                return "Indique um e-mail de remetente válido.";
             if (string.IsNullOrWhiteSpace(settings.ToEmail) || !settings.ToEmail.Contains('@'))
                 return "Indique um e-mail de destino válido.";
 

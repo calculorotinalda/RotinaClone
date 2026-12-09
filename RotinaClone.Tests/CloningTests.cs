@@ -253,6 +253,26 @@ namespace RotinaClone.Tests
             string protectedVal = EmailNotificationService.ProtectSecret("S3cretP@ss!");
             Assert.NotEqual("S3cretP@ss!", protectedVal);
             Assert.Equal("S3cretP@ss!", EmailNotificationService.UnprotectSecret(protectedVal));
+
+            // Direct Send / Relay without authentication passes when FromEmail is provided
+            var directSend = new SmtpSettings
+            {
+                IsEnabled = true,
+                Server = "calculorotina-com.mail.protection.outlook.com",
+                Port = 25,
+                UseSsl = true,
+                RequiresAuth = false,
+                FromEmail = "pedro@calculorotina.com",
+                ToEmail = "pedro@calculorotina.com"
+            };
+            Assert.Equal(string.Empty, EmailNotificationService.ValidateSettings(directSend));
+
+            // Friendly M365 SMTP AUTH disabled message
+            string friendly = EmailNotificationService.FormatFriendlySmtpError(
+                "5.7.57 Client not authenticated. Error: 535 5.7.139 Authentication unsuccessful, SmtpClientAuthentication is disabled for the Tenant.",
+                "MustIssueStartTlsFirst");
+            Assert.Contains("SMTP AUTH", friendly);
+            Assert.Contains("admin.microsoft.com", friendly);
         }
     }
 }
