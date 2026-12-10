@@ -73,6 +73,17 @@ namespace RotinaClone.Infrastructure.Native
         [return: MarshalAs(UnmanagedType.Bool)]
         public static extern bool FlushFileBuffers(IntPtr hFile);
 
+        public const uint DDD_RAW_TARGET_PATH = 0x00000001;
+        public const uint DDD_REMOVE_DEFINITION = 0x00000002;
+        public const uint DDD_EXACT_MATCH_ON_REMOVE = 0x00000004;
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        public static extern bool DefineDosDevice(
+            uint dwFlags,
+            string lpDeviceName,
+            string? lpTargetPath);
+
         [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Auto)]
         public static extern IntPtr CreateFile(
             string lpFileName,

@@ -369,5 +369,24 @@ namespace RotinaClone.Tests
             Assert.DoesNotContain("create partition efi", dataScript);
             Assert.Contains("convert gpt", dataScript);
         }
+
+        [Fact]
+        public void TestVssDevicePathAndDismArgumentQuotingAndFreeLetters()
+        {
+            // VSS GLOBALROOT -> NT kernel device path for DefineDosDevice
+            Assert.Equal(
+                @"\Device\HarddiskVolumeShadowCopy23",
+                VssShadowSession.ExtractNtDevicePath(@"\\?\GLOBALROOT\Device\HarddiskVolumeShadowCopy23"));
+
+            // DISM directory arg formatting never emits broken trailing \" escape
+            Assert.Equal(@"V:\", DismImageCloner.FormatDismDirArg(@"V:\"));
+            Assert.Equal(@"Y:\", DismImageCloner.FormatDismDirArg("Y:"));
+            Assert.Equal("\"C:\\Users\\Test User\\VSS\\\\\"", DismImageCloner.FormatDismDirArg(@"C:\Users\Test User\VSS"));
+
+            // Allocated temporary letters must never include X (reserved for WinPE) or C
+            var freeLetters = DiskBootAndResizeHelper.AllocateFreeDriveLetters(10);
+            Assert.DoesNotContain("X", freeLetters);
+            Assert.DoesNotContain("C", freeLetters);
+        }
     }
 }

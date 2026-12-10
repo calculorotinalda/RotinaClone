@@ -171,7 +171,7 @@ namespace RotinaClone.Application.Cloning
                 string tempScriptFile = Path.Combine(Path.GetTempPath(), $"rotinaclone_diskpart_{Guid.NewGuid():N}.txt");
                 File.WriteAllText(tempScriptFile, diskpartScript);
 
-                var dpResult = await PowerShellRunner.RunCommandAsync("diskpart.exe", $"/s \"{tempScriptFile}\"", 120000);
+                var dpResult = await PowerShellRunner.RunCommandAsync("diskpart.exe", $"/s \"{tempScriptFile}\"", 120000, null, cancellationToken);
                 try { File.Delete(tempScriptFile); } catch { }
 
                 if (dpResult.ExitCode != 0)
@@ -228,7 +228,7 @@ namespace RotinaClone.Application.Cloning
                                          srcDrive.Equals(runningSystemDrive, StringComparison.OrdinalIgnoreCase);
 
                     await using var vss = (isLiveOsDrive && options.UseVss)
-                        ? await VssShadowSession.TryCreateAsync(srcDrive, msg => EmitLog(session, progressCallback, msg))
+                        ? await VssShadowSession.TryCreateAsync(srcDrive, msg => EmitLog(session, progressCallback, msg), cancellationToken)
                         : new VssShadowSession();
 
                     bool cloned = false;
@@ -281,7 +281,7 @@ namespace RotinaClone.Application.Cloning
                         string captureDir = srcDrive + "\\";
                         if (vss.IsActive)
                         {
-                            string? mountedVss = await vss.EnsureDirectoryMountAsync(msg => EmitLog(session, progressCallback, msg));
+                            string? mountedVss = await vss.EnsureDirectoryMountAsync(msg => EmitLog(session, progressCallback, msg), cancellationToken);
                             if (!string.IsNullOrEmpty(mountedVss))
                             {
                                 captureDir = mountedVss;
@@ -296,14 +296,21 @@ namespace RotinaClone.Application.Cloning
                             srcDrive,
                             dstDrive,
                             partExpectedBytes,
-                            phaseProgressCallback: (partPct, opText) =>
+                            phaseProgressCallback: (partPct, partWorkBytes, partTotalBytes, opText) =>
                             {
-                                long simulatedPartBytes = (long)(partExpectedBytes * (Math.Clamp(partPct, 0, 100) / 100.0));
-                                long totalCopied = cumulativeCopiedBeforePartition + simulatedPartBytes;
+                                long totalCopied = cumulativeCopiedBeforePartition + partWorkBytes;
+                                long effectiveTotal = Math.Max(totalUsedBytes, cumulativeCopiedBeforePartition + partTotalBytes);
+                                session.TotalBytesToCopy = effectiveTotal;
                                 session.BytesCopied = totalCopied;
                                 session.ElapsedTime = stopwatch.Elapsed;
-                                session.PercentComplete = (int)Math.Min(95, (double)totalCopied / Math.Max(1, totalUsedBytes) * 95.0);
-                                estimator.Update(totalCopied, totalUsedBytes, copyStopwatch.Elapsed.TotalSeconds);
+
+                                int pctFromBytes = (int)((double)totalCopied / Math.Max(1, effectiveTotal) * 95.0);
+                                int pctFromPhase = plan.DataPartitions.Count == 1
+                                    ? (int)(partPct * 0.95)
+                                    : pctFromBytes;
+                                session.PercentComplete = Math.Clamp(Math.Max(pctFromBytes, pctFromPhase), 0, 95);
+
+                                estimator.Update(totalCopied, effectiveTotal, copyStopwatch.Elapsed.TotalSeconds);
                                 session.CurrentSpeedBytesPerSecond = estimator.CurrentSpeedBytesPerSecond;
                                 session.EstimatedTimeRemaining = estimator.EstimatedTimeRemaining;
                                 session.CurrentOperation = opText;
@@ -329,7 +336,7 @@ namespace RotinaClone.Application.Cloning
                         string copySource = srcDrive;
                         if (vss.IsActive)
                         {
-                            string? mountedVss = await vss.EnsureDirectoryMountAsync(msg => EmitLog(session, progressCallback, msg));
+                            string? mountedVss = await vss.EnsureDirectoryMountAsync(msg => EmitLog(session, progressCallback, msg), cancellationToken);
                             if (!string.IsNullOrEmpty(mountedVss))
                             {
                                 copySource = mountedVss;
@@ -406,7 +413,8 @@ namespace RotinaClone.Application.Cloning
                                 {
                                     Interlocked.Add(ref robocopyTrackedBytes, fileBytes);
                                 }
-                            });
+                            },
+                            cancellationToken);
                         copyCts.Cancel();
                         try { await monitorTask; } catch { }
 

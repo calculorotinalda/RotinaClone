@@ -42,11 +42,12 @@ namespace RotinaClone.Application.Cloning
         }
 
         /// <summary>
-        /// Returns available unused drive letters (preferring Z down to M) for temporary diskpart assignments.
+        /// Returns available unused drive letters (excluding A, B, C, and X which is reserved for WinPE)
+        /// for temporary diskpart or VSS assignments.
         /// </summary>
         public static List<string> AllocateFreeDriveLetters(int count)
         {
-            var used = new HashSet<char>(StringComparer.OrdinalIgnoreCase.Equals("a", "A") ? new char[0] : Array.Empty<char>());
+            var used = new HashSet<char> { 'A', 'B', 'C', 'X' };
             try
             {
                 foreach (var drive in DriveInfo.GetDrives())
@@ -54,6 +55,13 @@ namespace RotinaClone.Application.Cloning
                     if (!string.IsNullOrEmpty(drive.Name))
                     {
                         used.Add(char.ToUpperInvariant(drive.Name[0]));
+                    }
+                }
+                foreach (var logical in Environment.GetLogicalDrives())
+                {
+                    if (!string.IsNullOrEmpty(logical))
+                    {
+                        used.Add(char.ToUpperInvariant(logical[0]));
                     }
                 }
             }
@@ -92,6 +100,13 @@ namespace RotinaClone.Application.Cloning
             {
                 log($"[INFO] Pasta {windowsDir} não encontrada; disco tratado como disco de dados (sem configuração de arranque).");
                 return true;
+            }
+
+            // Wait briefly for the boot/EFI partition to be mounted before running bcdboot
+            for (int w = 0; w < 6; w++)
+            {
+                if (Directory.Exists($"{bootRoot}:\\")) break;
+                await Task.Delay(500);
             }
 
             string firmwareArg = resolvedBootMode == BootMode.Uefi ? "UEFI" : "BIOS";

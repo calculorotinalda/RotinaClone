@@ -387,7 +387,8 @@
 
                 <!-- Progress Bar -->
                 <Grid Grid.Row="1" Margin="0,5,0,15">
-                    <ProgressBar Height="24" Minimum="0" Maximum="100" Value="{Binding ProgressPercent}">
+                    <ProgressBar Height="26" Minimum="0" Maximum="100" Value="{Binding ProgressPercent}"
+                                 Background="#25FFFFFF" BorderBrush="{DynamicResource CardBorder}" BorderThickness="1">
                         <ProgressBar.Foreground>
                             <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
                                 <GradientStop Color="{DynamicResource WindowBgColor2}" Offset="0" />
@@ -395,7 +396,7 @@
                             </LinearGradientBrush>
                         </ProgressBar.Foreground>
                     </ProgressBar>
-                    <TextBlock Text="{Binding ProgressPercent, StringFormat='{}{0}%'}" Foreground="{DynamicResource TextPrimary}" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                    <TextBlock Text="{Binding ProgressPercent, StringFormat='{}{0}%'}" Foreground="#FFFFFF" FontSize="13" FontWeight="Bold" HorizontalAlignment="Center" VerticalAlignment="Center" />
                 </Grid>
 
                 <!-- Metrics Widgets -->
