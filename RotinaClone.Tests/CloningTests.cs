@@ -303,12 +303,12 @@ namespace RotinaClone.Tests
             Assert.DoesNotContain("ProgramData", wimScript);
             Assert.DoesNotContain("WindowsApps", wimScript);
 
-            // Robocopy NTFS args must preserve ACLs (/COPYALL), Backup privilege (/B), Dir attributes (/DCOPY:DAT),
+            // Robocopy NTFS args must preserve ACLs (/COPYALL), Backup privilege (/B), Dir attributes+EAs (/DCOPY:DATE),
             // Junctions (/SJ) and Symlinks (/SL), and NEVER use /XJ which drops AppExecLink reparse points!
             string ntfsArgs = IntelligentCloner.BuildRobocopyArgs("D:", "Y:", "NTFS");
             Assert.Contains("/B", ntfsArgs);
             Assert.Contains("/COPYALL", ntfsArgs);
-            Assert.Contains("/DCOPY:DAT", ntfsArgs);
+            Assert.Contains("/DCOPY:DATE", ntfsArgs);
             Assert.Contains("/SJ", ntfsArgs);
             Assert.Contains("/SL", ntfsArgs);
             Assert.DoesNotContain("/XJ", ntfsArgs);
@@ -388,5 +388,85 @@ namespace RotinaClone.Tests
             Assert.DoesNotContain("X", freeLetters);
             Assert.DoesNotContain("C", freeLetters);
         }
+
+        [Fact]
+        public async Task TestWindowsNativeFileCloner_PreservesHiddenFilesHardlinksAndReportsLiveProgress()
+        {
+            string baseTemp = Path.Combine(Path.GetTempPath(), $"rotinaclone_native_test_{Guid.NewGuid():N}");
+            string srcDir = Path.Combine(baseTemp, "src");
+            string dstDir = Path.Combine(baseTemp, "dst");
+
+            try
+            {
+                Directory.CreateDirectory(srcDir);
+                Directory.CreateDirectory(dstDir);
+
+                // 1. Hidden + System folder (like C:\ProgramData)
+                string hiddenDir = Path.Combine(srcDir, "ProgramDataMock");
+                Directory.CreateDirectory(hiddenDir);
+                string hiddenFile = Path.Combine(hiddenDir, "package.dat");
+                File.WriteAllText(hiddenFile, "MicrosoftWindows.CrossDevice payload");
+                File.SetAttributes(hiddenFile, FileAttributes.Hidden | FileAttributes.System);
+                File.SetAttributes(hiddenDir, FileAttributes.Hidden | FileAttributes.System | FileAttributes.Directory);
+
+                // 2. Normal file + Hardlink (like C:\Windows\WinSxS)
+                string origFile = Path.Combine(srcDir, "winsxs_a.bin");
+                string linkFile = Path.Combine(srcDir, "winsxs_b.bin");
+                File.WriteAllBytes(origFile, new byte[8192]);
+                bool linkCreated = CreateHardLinkForTest(linkFile, origFile, IntPtr.Zero);
+
+                int progressCalls = 0;
+                var logs = new List<string>();
+
+                var res = await WindowsNativeFileCloner.CloneDirectoryTreeAsync(
+                    srcDir,
+                    dstDir,
+                    estimatedTotalBytes: 16384,
+                    preserveNtfsSecurity: true,
+                    progressCallback: (copied, total, op) => progressCalls++,
+                    log: msg => logs.Add(msg),
+                    cancellationToken: CancellationToken.None);
+
+                Assert.True(res.Success, res.Message);
+                Assert.True(res.FilesCopied >= 3);
+                Assert.True(res.BytesCopied > 0);
+                Assert.True(progressCalls >= 1);
+
+                // Verify hidden folder & hidden file preserved
+                string dstHiddenDir = Path.Combine(dstDir, "ProgramDataMock");
+                string dstHiddenFile = Path.Combine(dstHiddenDir, "package.dat");
+                Assert.True(Directory.Exists(dstHiddenDir));
+                Assert.True(File.Exists(dstHiddenFile));
+                Assert.Equal("MicrosoftWindows.CrossDevice payload", File.ReadAllText(dstHiddenFile));
+                Assert.True((File.GetAttributes(dstHiddenDir) & FileAttributes.Hidden) != 0);
+                Assert.True((File.GetAttributes(dstHiddenFile) & FileAttributes.Hidden) != 0);
+
+                // Verify hardlink preserved
+                if (linkCreated)
+                {
+                    Assert.True(res.HardlinksCreated >= 1);
+                    Assert.True(File.Exists(Path.Combine(dstDir, "winsxs_b.bin")));
+                }
+            }
+            finally
+            {
+                try
+                {
+                    if (Directory.Exists(baseTemp))
+                    {
+                        foreach (var f in Directory.GetFiles(baseTemp, "*", SearchOption.AllDirectories))
+                            File.SetAttributes(f, FileAttributes.Normal);
+                        foreach (var d in Directory.GetDirectories(baseTemp, "*", SearchOption.AllDirectories))
+                            File.SetAttributes(d, FileAttributes.Normal);
+                        Directory.Delete(baseTemp, true);
+                    }
+                }
+                catch { }
+            }
+        }
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "CreateHardLinkW", SetLastError = true, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+        [return: System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.Bool)]
+        private static extern bool CreateHardLinkForTest(string lpFileName, string lpExistingFileName, IntPtr lpSecurityAttributes);
     }
 }

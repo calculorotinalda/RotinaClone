@@ -65,7 +65,7 @@ namespace RotinaClone.Application.Cloning
             // + /DCOPY:DAT (Directory attributes & timestamps) + /SJ /SL (preserve junctions & symlinks without infinite recursion,
             // and WITHOUT skipping AppExecLink reparse points like /XJ did!)
             string copyFlags = isNtfs
-                ? "/E /B /COPYALL /DCOPY:DAT /SJ /SL"
+                ? "/E /B /COPYALL /DCOPY:DATE /SJ /SL"
                 : "/E /COPY:DAT /DCOPY:DAT /SJ /SL";
 
             return $"\"{cleanSrc}\" \"{cleanDst}\" {copyFlags} /R:2 /W:2 /MT:16 /XD \"System Volume Information\" \"$RECYCLE.BIN\" /XF pagefile.sys hiberfil.sys swapfile.sys /BYTES /NC /NDL /NJH /NJS /NP";
@@ -274,42 +274,38 @@ namespace RotinaClone.Application.Cloning
                         }
                     }
 
-                    // TIER 2: Official Microsoft DISM (/Capture-Image /EA + /Apply-Image /EA) for Windows OS partitions
-                    // (ideal for shrink-cloning e.g. 1TB -> 160GB, or fallback when Tier 1 cannot lock volume!)
-                    if (!cloned && targetPart.Source.IsWindowsOs)
+                    // TIER 2: Single-Pass Native Win32 BackupRead/BackupWrite Cloner
+                    // (Direct streaming from VSS V:\ or offline D:\ -> destination Y:\ with ZERO temp .wim,
+                    // instant live progress/speed/ETA from second 1, preserving 100% of AppExecLink 0x8000001b,
+                    // WindowsApps/CrossDevice/Notepad/PowerShell ACLs & EAs, WinSxS hardlinks, and hidden/system folders!)
+                    if (!cloned)
                     {
-                        string captureDir = srcDrive + "\\";
+                        string nativeSourceRoot = srcDrive + "\\";
                         if (vss.IsActive)
                         {
                             string? mountedVss = await vss.EnsureDirectoryMountAsync(msg => EmitLog(session, progressCallback, msg), cancellationToken);
                             if (!string.IsNullOrEmpty(mountedVss))
                             {
-                                captureDir = mountedVss;
+                                nativeSourceRoot = mountedVss;
                             }
                         }
 
-                        session.CurrentOperation = $"A clonar Windows com DISM /EA ({srcDrive} -> {dstDrive})...";
-                        EmitLog(session, progressCallback, $"[TIER 2] A iniciar clonagem fiel Windows via DISM (/EA) de {srcDrive} para {dstDrive} (preserva pacotes MSIX/AppX, CrossDevice, Notepad, PowerShell, ACLs e pastas ocultas)...");
+                        session.CurrentOperation = $"A clonar diretamente ({srcDrive} -> {dstDrive})...";
+                        EmitLog(session, progressCallback, $"[TIER 2] A iniciar clonagem direta nativa Win32 de {nativeSourceRoot} para {dstDrive}\\ (passagem única sem ficheiro temporário; preserva pacotes AppX/MSIX, CrossDevice, Notepad, PowerShell, ACLs, hardlinks e pastas ocultas)...");
 
-                        var dismResult = await DismImageCloner.CloneWindowsWithDismAsync(
-                            captureDir,
-                            srcDrive,
-                            dstDrive,
+                        var nativeRes = await WindowsNativeFileCloner.CloneDirectoryTreeAsync(
+                            nativeSourceRoot,
+                            dstDrive + "\\",
                             partExpectedBytes,
-                            phaseProgressCallback: (partPct, partWorkBytes, partTotalBytes, opText) =>
+                            preserveNtfsSecurity: isNtfs,
+                            progressCallback: (copied, partTotal, opText) =>
                             {
-                                long totalCopied = cumulativeCopiedBeforePartition + partWorkBytes;
-                                long effectiveTotal = Math.Max(totalUsedBytes, cumulativeCopiedBeforePartition + partTotalBytes);
+                                long effectiveTotal = Math.Max(totalUsedBytes, cumulativeCopiedBeforePartition + partTotal);
+                                long totalCopied = cumulativeCopiedBeforePartition + copied;
                                 session.TotalBytesToCopy = effectiveTotal;
                                 session.BytesCopied = totalCopied;
                                 session.ElapsedTime = stopwatch.Elapsed;
-
-                                int pctFromBytes = (int)((double)totalCopied / Math.Max(1, effectiveTotal) * 95.0);
-                                int pctFromPhase = plan.DataPartitions.Count == 1
-                                    ? (int)(partPct * 0.95)
-                                    : pctFromBytes;
-                                session.PercentComplete = Math.Clamp(Math.Max(pctFromBytes, pctFromPhase), 0, 95);
-
+                                session.PercentComplete = (int)Math.Min(95, (double)totalCopied / Math.Max(1, effectiveTotal) * 95.0);
                                 estimator.Update(totalCopied, effectiveTotal, copyStopwatch.Elapsed.TotalSeconds);
                                 session.CurrentSpeedBytesPerSecond = estimator.CurrentSpeedBytesPerSecond;
                                 session.EstimatedTimeRemaining = estimator.EstimatedTimeRemaining;
@@ -319,14 +315,14 @@ namespace RotinaClone.Application.Cloning
                             log: msg => EmitLog(session, progressCallback, msg),
                             cancellationToken: cancellationToken);
 
-                        if (dismResult.Success)
+                        if (nativeRes.Success && nativeRes.FilesCopied > 0)
                         {
                             cloned = true;
-                            cumulativeCopiedBeforePartition += partExpectedBytes;
+                            cumulativeCopiedBeforePartition += Math.Max(partExpectedBytes, nativeRes.BytesCopied);
                         }
                         else
                         {
-                            EmitLog(session, progressCallback, $"[WARNING] DISM não concluído: {dismResult.Message}. A avançar para Robocopy modo Backup (/B /COPYALL /SJ /SL)...");
+                            EmitLog(session, progressCallback, $"[WARNING] Clonagem nativa não concluída ({nativeRes.Message}). A avançar para Robocopy modo Backup...");
                         }
                     }
 
@@ -357,7 +353,7 @@ namespace RotinaClone.Application.Cloning
                         long robocopyTrackedBytes = 0;
 
                         session.CurrentOperation = $"A copiar partição {i + 1}/{plan.DataPartitions.Count}: {srcDrive} -> {dstDrive}...";
-                        EmitLog(session, progressCallback, $"[TIER 3] A executar Robocopy fiel (/B /COPYALL /DCOPY:DAT /SJ /SL) de {srcDrive}\\ para {dstDrive}\\...");
+                        EmitLog(session, progressCallback, $"[TIER 3] A executar Robocopy fiel (/B /COPYALL /DCOPY:DATE /SJ /SL) de {srcDrive}\\ para {dstDrive}\\...");
 
                         string robocopyArgs = BuildRobocopyArgs(copySource, dstDrive, targetPart.Source.FileSystem);
 
@@ -621,7 +617,7 @@ namespace RotinaClone.Application.Cloning
                 {
                     string engineName = p.TargetSizeBytes >= p.Source.OriginalSizeBytes
                         ? "NTFS Bitmap Block Clone + Extend"
-                        : (p.Source.IsWindowsOs ? "DISM /Capture-Image /EA + /Apply-Image /EA" : "Robocopy /B /COPYALL /SJ /SL");
+                        : "Native Win32 BackupRead/Write + Hardlinks + AppExecLinks";
                     EmitLog(session, progressCallback,
                         $"[SIMULAÇÃO] Partição {p.Source.DriveLetter}: {p.Source.OriginalSizeBytes / (1024.0 * 1024.0 * 1024.0):F1} GB -> {p.TargetSizeBytes / (1024.0 * 1024.0 * 1024.0):F1} GB ({plan.PartitionStyle} | Motor: {engineName})");
                 }
