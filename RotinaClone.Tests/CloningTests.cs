@@ -425,12 +425,15 @@ namespace RotinaClone.Tests
                 int progressCalls = 0;
                 var logs = new List<string>();
 
-                // Verify path classification for fast-path vs full OS/Package fidelity
-                Assert.True(WindowsNativeFileCloner.IsWindowsSystemOrPackagePath(@"\Windows\System32"));
+                // Verify path classification for fast-path vs full Package/AppX fidelity & WinSxS leaf skipping
                 Assert.True(WindowsNativeFileCloner.IsWindowsSystemOrPackagePath(@"\Program Files\WindowsApps\MicrosoftWindows.CrossDevice"));
                 Assert.True(WindowsNativeFileCloner.IsWindowsSystemOrPackagePath(@"\ProgramData\Packages\TestPkg"));
+                Assert.True(WindowsNativeFileCloner.IsWindowsSystemOrPackagePath(@"\Windows\SystemApps\Microsoft.Windows.StartMenuExperienceHost"));
                 Assert.True(WindowsNativeFileCloner.IsWindowsSystemOrPackagePath(@"\Users\Pedro\AppData\Local\Microsoft\WindowsApps"));
                 Assert.False(WindowsNativeFileCloner.IsWindowsSystemOrPackagePath(@"\Users\Pedro\Documents\Projects\js\nls\en-il"));
+
+                Assert.True(WindowsNativeFileCloner.NeedsDirectoryAclFinalization(@"\Windows\WinSxS"));
+                Assert.False(WindowsNativeFileCloner.NeedsDirectoryAclFinalization(@"\Windows\WinSxS\amd64_microsoft-windows-foo_123"));
 
                 var res = await WindowsNativeFileCloner.CloneDirectoryTreeAsync(
                     srcDir,
