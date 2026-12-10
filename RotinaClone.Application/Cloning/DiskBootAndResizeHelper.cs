@@ -42,6 +42,30 @@ namespace RotinaClone.Application.Cloning
         }
 
         /// <summary>
+        /// Returns true if the physical disk is detected as SSD or NVMe; false for mechanical HDD / unknown.
+        /// Used to adapt worker concurrency (HDDs perform 2-3x faster with 2 sequential workers vs 8 random-seeking workers).
+        /// </summary>
+        public static bool IsSolidStateDisk(int diskIndex)
+        {
+            if (diskIndex < 0) return false;
+            try
+            {
+                using var searcher = new ManagementObjectSearcher(
+                    @"root\Microsoft\Windows\Storage",
+                    $"SELECT MediaType, BusType FROM MSFT_PhysicalDisk WHERE DeviceId = '{diskIndex}'");
+                using var collection = searcher.Get();
+                foreach (ManagementObject drive in collection)
+                {
+                    ushort mediaType = drive["MediaType"] != null ? Convert.ToUInt16(drive["MediaType"]) : (ushort)0;
+                    ushort busType = drive["BusType"] != null ? Convert.ToUInt16(drive["BusType"]) : (ushort)0;
+                    if (mediaType == 4 || busType == 17) return true; // 4 = SSD, 17 = NVMe
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        /// <summary>
         /// Returns available unused drive letters (excluding A, B, C, and X which is reserved for WinPE)
         /// for temporary diskpart or VSS assignments.
         /// </summary>

@@ -624,7 +624,7 @@ namespace RotinaClone.App.ViewModels
                         {
                             RemainingTimeText = "00:00:00";
                         }
-                        else if (bytesCopied <= 0 || speedMb <= 0.01)
+                        else if (remaining <= TimeSpan.Zero || (bytesCopied <= 0 && speedMb <= 0.01))
                         {
                             RemainingTimeText = "A calcular...";
                         }

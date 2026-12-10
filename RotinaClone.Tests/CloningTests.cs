@@ -227,6 +227,13 @@ namespace RotinaClone.Tests
             // Completed -> ETA must be 0
             estimator.Update(total, total, 10.0);
             Assert.Equal(TimeSpan.Zero, estimator.EstimatedTimeRemaining);
+
+            // Weighted progress must never report 00:00:00 while work still remains
+            var weightedEst = new CloneProgressEstimator();
+            weightedEst.UpdateWithProgress(50L * 1024 * 1024, total, 0.50, 5.0);
+            Assert.True(weightedEst.EstimatedTimeRemaining.TotalSeconds >= 3.0);
+            weightedEst.UpdateWithProgress(95L * 1024 * 1024, total, 0.95, 9.5);
+            Assert.True(weightedEst.EstimatedTimeRemaining.TotalSeconds >= 0.4);
         }
 
         [Fact]
@@ -418,18 +425,28 @@ namespace RotinaClone.Tests
                 int progressCalls = 0;
                 var logs = new List<string>();
 
+                // Verify path classification for fast-path vs full OS/Package fidelity
+                Assert.True(WindowsNativeFileCloner.IsWindowsSystemOrPackagePath(@"\Windows\System32"));
+                Assert.True(WindowsNativeFileCloner.IsWindowsSystemOrPackagePath(@"\Program Files\WindowsApps\MicrosoftWindows.CrossDevice"));
+                Assert.True(WindowsNativeFileCloner.IsWindowsSystemOrPackagePath(@"\ProgramData\Packages\TestPkg"));
+                Assert.True(WindowsNativeFileCloner.IsWindowsSystemOrPackagePath(@"\Users\Pedro\AppData\Local\Microsoft\WindowsApps"));
+                Assert.False(WindowsNativeFileCloner.IsWindowsSystemOrPackagePath(@"\Users\Pedro\Documents\Projects\js\nls\en-il"));
+
                 var res = await WindowsNativeFileCloner.CloneDirectoryTreeAsync(
                     srcDir,
                     dstDir,
                     estimatedTotalBytes: 16384,
                     preserveNtfsSecurity: true,
-                    progressCallback: (copied, total, op) => progressCalls++,
+                    progressCallback: (copied, total, progress, op) => progressCalls++,
                     log: msg => logs.Add(msg),
-                    cancellationToken: CancellationToken.None);
+                    cancellationToken: CancellationToken.None,
+                    maxWorkers: 2,
+                    checkAllHardlinks: true);
 
                 Assert.True(res.Success, res.Message);
                 Assert.True(res.FilesCopied >= 3);
                 Assert.True(res.BytesCopied > 0);
+                Assert.True(res.BytesCopied <= res.TotalLogicalBytes);
                 Assert.True(progressCalls >= 1);
 
                 // Verify hidden folder & hidden file preserved

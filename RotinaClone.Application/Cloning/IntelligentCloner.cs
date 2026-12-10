@@ -274,10 +274,10 @@ namespace RotinaClone.Application.Cloning
                         }
                     }
 
-                    // TIER 2: Single-Pass Native Win32 BackupRead/BackupWrite Cloner
-                    // (Direct streaming from VSS V:\ or offline D:\ -> destination Y:\ with ZERO temp .wim,
-                    // instant live progress/speed/ETA from second 1, preserving 100% of AppExecLink 0x8000001b,
-                    // WindowsApps/CrossDevice/Notepad/PowerShell ACLs & EAs, WinSxS hardlinks, and hidden/system folders!)
+                    // TIER 2: High-Speed Single-Pass Native Win32 Cloner
+                    // (Adaptive HDD/SSD concurrency, 4 MiB buffers, fast pre-scan for exact real-time ETA,
+                    // full BackupRead/Write + EAs + ACLs + WinSxS Hardlinks + AppExecLink 0x8000001b on OS/Package paths,
+                    // and fast direct ReadFile/WriteFile on ordinary data files!)
                     if (!cloned)
                     {
                         string nativeSourceRoot = srcDrive + "\\";
@@ -290,35 +290,46 @@ namespace RotinaClone.Application.Cloning
                             }
                         }
 
-                        session.CurrentOperation = $"A clonar diretamente ({srcDrive} -> {dstDrive})...";
-                        EmitLog(session, progressCallback, $"[TIER 2] A iniciar clonagem direta nativa Win32 de {nativeSourceRoot} para {dstDrive}\\ (passagem única sem ficheiro temporário; preserva pacotes AppX/MSIX, CrossDevice, Notepad, PowerShell, ACLs, hardlinks e pastas ocultas)...");
+                        bool srcSsd = DiskBootAndResizeHelper.IsSolidStateDisk(options.SourceDiskIndex);
+                        bool dstSsd = DiskBootAndResizeHelper.IsSolidStateDisk(options.DestinationDiskIndex);
+                        int optimalWorkers = (srcSsd && dstSsd) ? 8 : 2;
+                        string perfProfile = (srcSsd && dstSsd) ? "SSD/NVMe (8 threads)" : "HDD otimizado (2 threads sequenciais)";
+
+                        session.CurrentOperation = $"A analisar e clonar diretamente ({srcDrive} -> {dstDrive})...";
+                        EmitLog(session, progressCallback, $"[TIER 2] A iniciar clonagem direta nativa Win32 de {nativeSourceRoot} para {dstDrive}\\ | Perfil: {perfProfile}...");
 
                         var nativeRes = await WindowsNativeFileCloner.CloneDirectoryTreeAsync(
                             nativeSourceRoot,
                             dstDrive + "\\",
                             partExpectedBytes,
                             preserveNtfsSecurity: isNtfs,
-                            progressCallback: (copied, partTotal, opText) =>
+                            progressCallback: (copied, partTotal, partWeightedProgress, opText) =>
                             {
-                                long effectiveTotal = Math.Max(totalUsedBytes, cumulativeCopiedBeforePartition + partTotal);
-                                long totalCopied = cumulativeCopiedBeforePartition + copied;
+                                long effectiveTotal = Math.Max(1, cumulativeCopiedBeforePartition + partTotal);
+                                long totalCopied = Math.Min(effectiveTotal, cumulativeCopiedBeforePartition + copied);
+                                double overallProgress = plan.DataPartitions.Count == 1
+                                    ? partWeightedProgress
+                                    : Math.Clamp((i + partWeightedProgress) / Math.Max(1, plan.DataPartitions.Count), 0.0, 1.0);
+
                                 session.TotalBytesToCopy = effectiveTotal;
                                 session.BytesCopied = totalCopied;
                                 session.ElapsedTime = stopwatch.Elapsed;
-                                session.PercentComplete = (int)Math.Min(95, (double)totalCopied / Math.Max(1, effectiveTotal) * 95.0);
-                                estimator.Update(totalCopied, effectiveTotal, copyStopwatch.Elapsed.TotalSeconds);
+                                session.PercentComplete = (int)Math.Clamp(overallProgress * 95.0, 0, 95);
+
+                                estimator.UpdateWithProgress(totalCopied, effectiveTotal, overallProgress, copyStopwatch.Elapsed.TotalSeconds);
                                 session.CurrentSpeedBytesPerSecond = estimator.CurrentSpeedBytesPerSecond;
                                 session.EstimatedTimeRemaining = estimator.EstimatedTimeRemaining;
                                 session.CurrentOperation = opText;
                                 progressCallback(session);
                             },
                             log: msg => EmitLog(session, progressCallback, msg),
-                            cancellationToken: cancellationToken);
+                            cancellationToken: cancellationToken,
+                            maxWorkers: optimalWorkers);
 
                         if (nativeRes.Success && nativeRes.FilesCopied > 0)
                         {
                             cloned = true;
-                            cumulativeCopiedBeforePartition += Math.Max(partExpectedBytes, nativeRes.BytesCopied);
+                            cumulativeCopiedBeforePartition += Math.Max(partExpectedBytes, nativeRes.TotalLogicalBytes);
                         }
                         else
                         {
